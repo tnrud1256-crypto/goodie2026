@@ -58,8 +58,8 @@
       <div class="flex items-center gap-1.5">
         <span id="sync-badge" class="px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-400 text-[10px] font-bold">⚪ 오프라인</span>
         <span id="timer-badge" class="hidden px-2.5 py-1.5 rounded-xl bg-zinc-900 border border-gold/50 text-gold text-[11px] font-black tabular-nums">⏱️ 01:30</span>
-        <button id="btn-mode-practice" onclick="startNewGame('PRACTICE')" class="px-2.5 py-1.5 rounded-xl bg-emerald/20 border border-emerald text-emerald text-[11px] font-black">🧪 연습 1R</button>
-        <button id="btn-mode-main" onclick="startNewGame('MAIN')" class="px-2.5 py-1.5 rounded-xl bg-zinc-900 border border-zinc-700 text-zinc-400 text-[11px] font-black">🔥 본게임 20R</button>
+        <button id="btn-mode-practice" onclick="askStartGame('PRACTICE')" class="px-2.5 py-1.5 rounded-xl bg-emerald/20 border border-emerald text-emerald text-[11px] font-black">🧪 연습 1R</button>
+        <button id="btn-mode-main" onclick="askStartGame('MAIN')" class="px-2.5 py-1.5 rounded-xl bg-zinc-900 border border-zinc-700 text-zinc-400 text-[11px] font-black">🔥 본게임 20R</button>
       </div>
     </div>
     <!-- 7인 시점 전환 바 -->
@@ -126,7 +126,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v5';
+    const APP_VERSION = 'v6';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -153,6 +153,19 @@
     window._shownResultGame = null;
     window._timerInterval = null;
     window._localChannel = null;
+
+    // ===== 서버 시계 맞추기: 기기마다 시계가 달라도 타이머가 같도록, 서버 응답 시각으로 차이를 계산 =====
+    const clock = { lo: -Infinity, hi: Infinity, offset: 0 };
+    function addClockSample(serverDate, sentAt, receivedAt) {
+      const d = Date.parse(serverDate || '');
+      if (!d) return;
+      const lo = d - receivedAt, hi = d + 1000 - sentAt;   // 서버 시각은 초 단위라 범위로 계산해 점점 좁힘
+      const nlo = Math.max(clock.lo, lo), nhi = Math.min(clock.hi, hi);
+      if (nlo <= nhi) { clock.lo = nlo; clock.hi = nhi; }
+      else { clock.lo = lo; clock.hi = hi; }               // 기기 시계가 도중에 바뀐 경우 다시 계산
+      clock.offset = Math.round((clock.lo + clock.hi) / 2);
+    }
+    function serverNow() { return Date.now() + clock.offset; }
 
     function isPlayer() { return /^p[1-7]$/.test(state.lockedRole || ''); }
     function isAdmin() { return state.lockedRole === 'ADMIN'; }
@@ -577,6 +590,46 @@
         pushState();
       }
       render();
+    }
+
+    function inProgress() {
+      return !state.finished && (state.round > 1 || !!state.timerEndAt || state.timerPaused);
+    }
+
+    function askConfirm(title, desc, okLabel, onOk) {
+      const el = document.getElementById('app-modal');
+      window._confirmOk = () => { closeResultModal(); onOk(); };
+      el.innerHTML = `
+        <div class="w-full max-w-xs rounded-2xl bg-surface border border-gold/60 p-4 space-y-3 shadow-2xl">
+          <h3 class="text-base font-black text-white">${title}</h3>
+          <div class="text-xs text-zinc-300 leading-relaxed">${desc}</div>
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="closeResultModal()" class="py-2.5 rounded-xl bg-zinc-800 text-zinc-200 font-bold text-xs">취소</button>
+            <button onclick="window._confirmOk()" class="py-2.5 rounded-xl bg-gold text-obsidian font-black text-xs">${okLabel}</button>
+          </div>
+        </div>`;
+      el.classList.remove('hidden');
+      el.style.display = 'flex';
+    }
+
+    function askStartGame(mode) {
+      if (isPlayer() || adminNotReady()) return;
+      if (!inProgress()) { startNewGame(mode); return; }
+      askConfirm('진행 중인 게임이 있습니다', `지금 게임(${state.round}R)을 끝내고 ${mode === 'PRACTICE' ? '연습 1R' : '본게임 20R'}을 새로 시작할까요?<br>이름은 유지됩니다.`, '새로 시작', () => startNewGame(mode));
+    }
+
+    // 게임 리셋: 이름과 모드(연습/본게임)는 그대로, 나머지는 1R 초기 상태로
+    function askResetGame() {
+      if (isPlayer() || adminNotReady()) return;
+      askConfirm('🔁 게임 리셋', '<b>이름은 그대로 두고</b> 1R부터 다시 시작합니다.<br>현금·주식·코인·주가·규칙표·타이머가 처음 상태로 돌아갑니다.', '리셋', () => {
+        startNewGame(state.mode, false);
+        showToast('🔁 이름은 그대로, 게임만 1R 처음 상태로 리셋했습니다.', 'emerald');
+      });
+    }
+
+    function askFullReset() {
+      if (isPlayer() || adminNotReady()) return;
+      askConfirm('🗑️ 전체 초기화', '<b>이름까지 모두 지우고</b> 완전히 처음부터 시작합니다.<br>플레이어들은 이름을 다시 입력해야 합니다.', '전체 초기화', fullResetGame);
     }
 
     function fullResetGame() {
@@ -1010,9 +1063,6 @@
                 <div class="text-base font-black text-white">👑 관리자 전용 전광판 (참가자 비노출)</div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <button onclick="fullResetGame()" class="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-zinc-200 font-black text-xs">
-                  🔄 전체 초기화
-                </button>
                 <button onclick="settleRound()" class="px-3.5 py-2 rounded-xl bg-gold text-obsidian font-black text-xs">
                   ${state.finished ? '🏁 게임 종료' : `🔔 ${state.round}R 장 마감 ▶`}
                 </button>
@@ -1030,6 +1080,14 @@
                   <button onclick="setTimerDuration(${sec})" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${state.timerDuration === sec ? 'bg-purple-500 text-white border-purple-300' : 'bg-zinc-900 text-zinc-300 border-zinc-700'}">${sec}초</button>
                 `).join('')}
               </div>
+            </div>
+            <div class="pt-2 border-t border-purple-400/20 grid grid-cols-2 gap-2">
+              <button onclick="askResetGame()" class="py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-gold/60 text-gold font-black text-xs">
+                🔁 게임 리셋<div class="text-[10px] font-bold text-zinc-400">이름 유지 · 1R부터 다시</div>
+              </button>
+              <button onclick="askFullReset()" class="py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-zinc-200 font-black text-xs">
+                🗑️ 전체 초기화<div class="text-[10px] font-bold text-zinc-400">이름까지 · 완전히 처음부터</div>
+              </button>
             </div>
           </div>
 
@@ -1232,7 +1290,8 @@
 
     function getRemainingSec() {
       if (state.timerEndAt) {
-        return Math.max(0, Math.ceil((state.timerEndAt - Date.now()) / 1000));
+        const left = Math.max(0, Math.ceil((state.timerEndAt - serverNow()) / 1000));
+        return Math.min(left, Math.ceil(state.timerRemaining || state.timerDuration || 90));   // 시작 시간보다 크게 보이지 않도록
       }
       return Math.max(0, Math.ceil(state.timerRemaining ?? state.timerDuration ?? 90));
     }
@@ -1261,7 +1320,7 @@
         state.timerPaused = true;
       } else {
         const rem = getRemainingSec() > 0 ? getRemainingSec() : (state.timerDuration || 90);
-        state.timerEndAt = Date.now() + rem * 1000;
+        state.timerEndAt = serverNow() + rem * 1000;
         state.timerRemaining = rem;
         state.timerPaused = false;
       }
@@ -1285,7 +1344,7 @@
         }
         // 종료 1.5초 뒤 마감 (마지막 순간의 주문이 도착할 시간), 실패하면 3초마다 재시도
         if (!isPlayer() && !window._settling && !state.finished && state.timerEndAt
-            && Date.now() > state.timerEndAt + 1500 && Date.now() > (window._nextAutoSettle || 0)) {
+            && serverNow() > state.timerEndAt + 1500 && Date.now() > (window._nextAutoSettle || 0)) {
           window._nextAutoSettle = Date.now() + 3000;
           showToast(`⏰ ${state.round}R 타이머 종료! 미확정 주문을 포함해 자동 마감합니다.`, 'gold');
           settleRound();
@@ -1341,7 +1400,10 @@
     function fetchWithTimeout(input, init = {}) {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 8000);
-      return fetch(input, { ...init, signal: ctrl.signal }).finally(() => clearTimeout(t));
+      const sentAt = Date.now();
+      return fetch(input, { ...init, signal: ctrl.signal })
+        .then(res => { addClockSample(res.headers.get('date'), sentAt, Date.now()); return res; })
+        .finally(() => clearTimeout(t));
     }
 
     function initSupabaseSync() {
