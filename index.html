@@ -127,6 +127,35 @@
     window._localChannel = null;
     window._isApplyingLocal = false;
 
+    function getMyNameKey(role) {
+      return `goodie_player_name_${role}`;
+    }
+
+    function saveMyNameLocal(role, name) {
+      try {
+        if (role && /^p[1-7]$/.test(role) && name) {
+          localStorage.setItem(getMyNameKey(role), name);
+        }
+      } catch (e) {}
+    }
+
+    function loadMyNameLocal(role) {
+      try {
+        if (role && /^p[1-7]$/.test(role)) {
+          return localStorage.getItem(getMyNameKey(role)) || '';
+        }
+      } catch (e) {}
+      return '';
+    }
+
+    function clearAllSavedNames() {
+      try {
+        for (let i = 1; i <= 7; i++) {
+          localStorage.removeItem(getMyNameKey(`p${i}`));
+        }
+      } catch (e) {}
+    }
+
     function updateSyncBadge(mode) {
       const el = document.getElementById('sync-badge');
       if (!el) return;
@@ -367,6 +396,15 @@
       render();
     }
 
+    function fullResetGame() {
+      clearAllSavedNames();
+      state.players = JSON.parse(JSON.stringify(DEFAULT_PLAYERS));
+      startNewGame(state.mode, true);
+      showToast('🔄 모든 참가자 이름(멤버 1~7)과 게임 상태가 초기화되었습니다.', 'emerald');
+      pushState();
+      render();
+    }
+
     function rerollCurrentRumor() {
       const next = generateRandomRumors(1)[0];
       state.rumors[state.round - 1] = next;
@@ -427,6 +465,7 @@
       }
       const me = getPlayer(state.viewerId);
       me.name = next.slice(0, 12);
+      saveMyNameLocal(me.id, me.name);
       closeResultModal();
       showToast(`이름이 "${me.name}"(으)로 변경되었습니다.`, 'emerald');
       pushState();
@@ -725,9 +764,14 @@
                 <div class="text-[10px] font-bold text-purple-300">HOST / ADMIN DASHBOARD</div>
                 <div class="text-base font-black text-white">👑 관리자 전용 전광판 (참가자 비노출)</div>
               </div>
-              <button onclick="settleRound()" class="px-3.5 py-2 rounded-xl bg-gold text-obsidian font-black text-xs shrink-0">
-                🔔 ${state.round}R 장 마감 ▶
-              </button>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button onclick="fullResetGame()" class="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-zinc-200 font-black text-xs">
+                  🔄 전체 초기화
+                </button>
+                <button onclick="settleRound()" class="px-3.5 py-2 rounded-xl bg-gold text-obsidian font-black text-xs">
+                  🔔 ${state.round}R 장 마감 ▶
+                </button>
+              </div>
             </div>
             <div class="pt-2 border-t border-purple-400/20 flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-1.5">
@@ -973,6 +1017,13 @@
       startTimerLoop();
       // 초기 렌더링은 silent=true로 수행해 기존 방 상태를 덮어쓰지 않도록 보호
       startNewGame('PRACTICE', true);
+      if (state.lockedRole && /^p[1-7]$/.test(state.lockedRole)) {
+        const savedName = loadMyNameLocal(state.lockedRole);
+        if (savedName) {
+          const me = getPlayer(state.lockedRole);
+          if (me) me.name = savedName;
+        }
+      }
       initLocalTabSync();
     });
   </script>
@@ -1044,7 +1095,8 @@
           if (!state.updatedAt || (incoming.updatedAt && incoming.updatedAt > state.updatedAt)) {
             if (isPlayer) {
               const myRole = state.viewerId;
-              const myPrevName = (getPlayer(myRole) || {}).name;
+              const savedLocalName = loadMyNameLocal(myRole);
+              const myPrevName = savedLocalName || (getPlayer(myRole) || {}).name;
               const myPrevCash = state.cash[myRole];
               const myPrevPortfolio = state.portfolios[myRole];
               const myPrevSubmitted = state.submitted[myRole];
@@ -1096,9 +1148,17 @@
             state.cash[o.role] = o.payload.cash;
             state.portfolios[o.role] = o.payload.portfolio;
             const pl = getPlayer(o.role);
+            let nameChanged = false;
             if (pl) {
               pl.coins = o.payload.coins;
-              if (o.payload.name) pl.name = o.payload.name;
+              if (o.payload.name && pl.name !== o.payload.name) {
+                pl.name = o.payload.name;
+                nameChanged = true;
+              }
+            }
+            if (nameChanged) {
+              // 플레이어가 변경한 이름을 game_rooms에도 저장해 관리자 새로고침 시 유지
+              pushToRoom();
             }
             render();
           })
