@@ -672,6 +672,13 @@
         modeBadge.textContent = `${state.mode === 'PRACTICE' ? '연습' : '본게임'} ${state.round}/${state.maxRounds}R`;
       }
 
+      // 플레이어(?role=p1~p7) 화면에서는 연습 1R / 본게임 20R 버튼을 숨겨 관리자만 선택 가능하게 제어
+      const isPlayerOnly = state.lockedRole && state.lockedRole !== 'ADMIN';
+      const btnPractice = document.getElementById('btn-mode-practice');
+      const btnMain = document.getElementById('btn-mode-main');
+      if (btnPractice) btnPractice.classList.toggle('hidden', isPlayerOnly);
+      if (btnMain) btnMain.classList.toggle('hidden', isPlayerOnly);
+
       const vBar = document.getElementById('viewer-bar');
       if (vBar) {
         if (state.lockedRole) {
@@ -920,9 +927,11 @@
           badge.textContent = `⏱️ ${formatTime(rem)}`;
           badge.classList.toggle('hidden', !state.timerEndAt && rem === state.timerDuration);
         }
+        // 타이머가 0초가 되면 관리자(또는 잠금 없는 호스트)가 주문 미확정자 포함 그대로 라운드 자동 마감
         if (state.timerEndAt && rem === 0 && window._autoSettledRound !== state.round) {
           window._autoSettledRound = state.round;
           if (!state.lockedRole || state.lockedRole === 'ADMIN') {
+            showToast(`⏰ ${state.round}R 타이머 종료! 미확정 주문을 포함해 자동 마감합니다.`, 'gold');
             settleRound();
           }
         }
