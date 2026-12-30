@@ -116,7 +116,8 @@
       lockedRole: null,
       timerDuration: 90,
       timerEndAt: null,
-      timerRemaining: 90
+      timerRemaining: 90,
+      updatedAt: 0
     };
 
     window._syncPush = () => {};
@@ -322,7 +323,7 @@
       return list;
     }
 
-    function startNewGame(mode) {
+    function startNewGame(mode, silent = false) {
       state.mode = mode;
       state.round = 1;
       state.maxRounds = mode === 'PRACTICE' ? 1 : 20;
@@ -359,7 +360,20 @@
       state.timerRemaining = state.timerDuration;
       window._autoSettledRound = null;
       closeResultModal();
-      showToast(mode === 'PRACTICE' ? '🧪 연습 게임(1R)이 시작되었습니다.' : '🔥 본 게임(20R)이 시작되었습니다!', 'emerald');
+      if (!silent) {
+        showToast(mode === 'PRACTICE' ? '🧪 연습 게임(1R)이 시작되었습니다.' : '🔥 본 게임(20R)이 시작되었습니다!', 'emerald');
+        pushState();
+      }
+      render();
+    }
+
+    function rerollCurrentRumor() {
+      const next = generateRandomRumors(1)[0];
+      state.rumors[state.round - 1] = next;
+      state.revealedCells = {};
+      state.publicRevealedCells = [];
+      state.players.forEach(p => { state.revealedCells[p.id] = []; });
+      showToast(`${state.round}R 규칙표가 새로 생성되었습니다.`, 'gold');
       pushState();
       render();
     }
@@ -677,11 +691,9 @@
       const btnPractice = document.getElementById('btn-mode-practice');
       const btnMain = document.getElementById('btn-mode-main');
       if (btnPractice) {
-        btnPractice.classList.toggle('hidden', isPlayerOnly);
         btnPractice.className = `${isPlayerOnly ? 'hidden ' : ''}px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${state.mode === 'PRACTICE' ? 'bg-emerald/20 border-emerald text-emerald' : 'bg-zinc-900 border-zinc-700 text-zinc-400'}`;
       }
       if (btnMain) {
-        btnMain.classList.toggle('hidden', isPlayerOnly);
         btnMain.className = `${isPlayerOnly ? 'hidden ' : ''}px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${state.mode === 'MAIN' ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-zinc-900 border-zinc-700 text-zinc-400'}`;
       }
 
@@ -938,7 +950,6 @@
         if (adminTimer) {
           adminTimer.textContent = formatted;
         }
-        // 타이머가 0초가 되면 관리자(또는 잠금 없는 호스트)가 주문 미확정자 포함 그대로 라운드 자동 마감
         if (state.timerEndAt && rem === 0 && window._autoSettledRound !== state.round) {
           window._autoSettledRound = state.round;
           if (!state.lockedRole || state.lockedRole === 'ADMIN') {
@@ -960,111 +971,16 @@
         state.viewerId = roleParam;
       }
       startTimerLoop();
-      startNewGame('PRACTICE');
+      // 초기 렌더링은 silent=true로 수행해 기존 방 상태를 덮어쓰지 않도록 보호
+      startNewGame('PRACTICE', true);
       initLocalTabSync();
     });
   </script>
 
-  <!-- 실시간 멀티플레이 동기화 모듈 (공통 규칙표 · 공통 타이머 · 실시간 자산) -->
-  <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
-    async function initCloudSync() {
-      if (typeof __firebase_config === 'undefined') return;
-      try {
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
-        const firebaseConfig = JSON.parse(__firebase_config);
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-        const db = getFirestore(app);
-
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
-        if (!auth.currentUser) return;
-
-        const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'goodie_stock_room', 'main');
-        let isApplyingRemote = false;
-
-        window._isCloudReady = true;
-        if (typeof updateSyncBadge === 'function') updateSyncBadge('cloud');
-        window._syncPush = async () => {
-          if (isApplyingRemote || !auth.currentUser) return;
-          try {
-            const payload = {
-              mode: state.mode,
-              round: state.round,
-              maxRounds: state.maxRounds,
-              players: state.players,
-              prices: state.prices,
-              prevPrices: state.prevPrices,
-              history: state.history,
-              cash: state.cash,
-              portfolios: state.portfolios,
-              roundVolume: state.roundVolume,
-              myRoundTrades: state.myRoundTrades,
-              // Firestore는 중첩 배열(Array inside Array)을 지원하지 않으므로 JSON 문자열로 저장
-              rumorsJson: JSON.stringify(state.rumors || []),
-              revealedCells: state.revealedCells,
-              publicRevealedCells: state.publicRevealedCells,
-              submitted: state.submitted,
-              timerDuration: state.timerDuration,
-              timerEndAt: state.timerEndAt,
-              timerRemaining: state.timerRemaining,
-              updatedAt: Date.now()
-            };
-            await setDoc(roomRef, payload, { merge: true });
-          } catch (e) {
-            console.error('Sync push error:', e);
-          }
-        };
-
-        onSnapshot(roomRef, (snap) => {
-          if (!snap.exists()) return;
-          const data = snap.data();
-          const parsedRumors = data && data.rumorsJson
-            ? JSON.parse(data.rumorsJson)
-            : (data && data.rumors ? data.rumors : []);
-          if (!data || parsedRumors.length === 0) return;
-          isApplyingRemote = true;
-          const keepViewer = state.viewerId;
-          const keepLocked = state.lockedRole;
-          const keepAdminShow = state.adminShowRules;
-
-          const { rumorsJson, ...rest } = data;
-          Object.assign(state, rest);
-          state.rumors = parsedRumors;
-          state.viewerId = keepViewer;
-          state.lockedRole = keepLocked;
-          state.adminShowRules = keepAdminShow;
-
-          if (state.round >= state.maxRounds && state.timerRemaining === 0 && !state.timerEndAt) {
-            render();
-            openResultModal();
-          } else {
-            render();
-          }
-          setTimeout(() => { isApplyingRemote = false; }, 50);
-        }, (err) => {
-          console.error('Sync listen error:', err);
-        });
-      } catch (e) {
-        console.error('Cloud init error:', e);
-      }
-    }
-
-    initCloudSync();
-  </script>
-
-  <!-- Supabase Realtime 외부 호스팅 실시간 동기화 (키 입력 시 자동 활성화) -->
+  <!-- Supabase Realtime 외부 호스팅 실시간 동기화 (관리자=방 상태 / 플레이어=orders 분리 + 2초 자동 동기화) -->
   <script type="module">
     import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-    // 여기에 본인 Supabase Project URL과 anon public key를 붙여넣으세요.
     const SUPABASE_URL = "https://nyebvfnuwglkemtekeai.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_uFPywWyHJ_8JfDq7j5GIdQ_Wayq87rP";
 
@@ -1073,49 +989,89 @@
       try {
         const params = new URLSearchParams(window.location.search);
         const roomCode = (params.get('room') || 'GOODIE1').toUpperCase().trim();
+        const isPlayer = state.lockedRole && /^p[1-7]$/.test(state.lockedRole);
         const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
         const pushToRoom = async () => {
-          const payload = getSyncPayload();
-          await sb.from('game_rooms').upsert({
-            room_code: roomCode,
-            round: state.round,
-            phase: state.timerEndAt ? 'trading' : 'lobby',
-            round_end_at: state.timerEndAt ? new Date(state.timerEndAt).toISOString() : null,
-            state_json: payload,
-            updated_at: new Date().toISOString()
-          });
-
-          // 플레이어 본인 주문은 orders 테이블에도 upsert
-          if (state.viewerId && /^p[1-7]$/.test(state.viewerId)) {
-            await sb.from('orders').upsert({
+          // 관리자(또는 역할 잠금 없는 호스트)만 game_rooms 전체 상태를 저장
+          if (!isPlayer) {
+            const payload = getSyncPayload();
+            const { error } = await sb.from('game_rooms').upsert({
               room_code: roomCode,
               round: state.round,
-              role: state.viewerId,
-              payload: {
-                name: (getPlayer(state.viewerId) || {}).name || state.viewerId,
-                submitted: !!state.submitted[state.viewerId],
-                cash: state.cash[state.viewerId] || 0,
-                portfolio: state.portfolios[state.viewerId] || {},
-                coins: (getPlayer(state.viewerId) || {}).coins || 0
-              },
-              submitted_at: new Date().toISOString()
-            }, { onConflict: 'room_code,round,role' });
+              phase: state.timerEndAt ? 'trading' : 'lobby',
+              round_end_at: state.timerEndAt ? new Date(state.timerEndAt).toISOString() : null,
+              state_json: payload,
+              updated_at: new Date().toISOString()
+            });
+            if (error) {
+              console.error('game_rooms upsert error:', error);
+              showToast('⚠️ DB 저장 실패: Supabase RLS/테이블 설정을 확인해 주세요.', 'crimson');
+            }
+            return;
+          }
+
+          // 플레이어(p1~p7)는 본인 주문(orders)만 저장해 방 상태를 덮어쓰지 않음
+          const role = state.viewerId;
+          const me = getPlayer(role);
+          const { error } = await sb.from('orders').upsert({
+            room_code: roomCode,
+            round: state.round,
+            role: role,
+            payload: {
+              name: me ? me.name : role,
+              submitted: !!state.submitted[role],
+              cash: state.cash[role] || 0,
+              portfolio: state.portfolios[role] || {},
+              coins: me ? me.coins : 0
+            },
+            submitted_at: new Date().toISOString()
+          }, { onConflict: 'room_code,round,role' });
+          if (error) {
+            console.error('orders upsert error:', error);
+            showToast('⚠️ 주문 전송 실패: Supabase 권한을 확인해 주세요.', 'crimson');
+          }
+        };
+
+        const pullLatestRoom = async () => {
+          const { data: room, error } = await sb
+            .from('game_rooms')
+            .select('state_json, updated_at')
+            .eq('room_code', roomCode)
+            .maybeSingle();
+          if (error || !room || !room.state_json) return;
+          const incoming = room.state_json;
+          if (!state.updatedAt || (incoming.updatedAt && incoming.updatedAt > state.updatedAt)) {
+            if (isPlayer) {
+              const myRole = state.viewerId;
+              const myPrevName = (getPlayer(myRole) || {}).name;
+              const myPrevCash = state.cash[myRole];
+              const myPrevPortfolio = state.portfolios[myRole];
+              const myPrevSubmitted = state.submitted[myRole];
+              const prevRound = state.round;
+              const prevMode = state.mode;
+
+              applyRemoteState(incoming);
+
+              // 같은 라운드·같은 모드에서는 내 로컬 거래/이름을 보호
+              if (state.round === prevRound && state.mode === prevMode) {
+                const me = getPlayer(myRole);
+                if (me && myPrevName) me.name = myPrevName;
+                if (typeof myPrevCash === 'number') state.cash[myRole] = myPrevCash;
+                if (myPrevPortfolio) state.portfolios[myRole] = myPrevPortfolio;
+                if (typeof myPrevSubmitted === 'boolean') state.submitted[myRole] = myPrevSubmitted;
+                render();
+              }
+            } else {
+              applyRemoteState(incoming);
+            }
           }
         };
 
         // 최초 1회 방 상태 불러오기
-        const { data: room } = await sb
-          .from('game_rooms')
-          .select('*')
-          .eq('room_code', roomCode)
-          .maybeSingle();
+        await pullLatestRoom();
 
-        if (room && room.state_json) {
-          applyRemoteState(room.state_json);
-        }
-
-        // game_rooms 실시간 구독 (공통 규칙표 · 공통 타이머)
+        // 1) 실시간 웹소켓 구독
         sb.channel(`room-${roomCode}`)
           .on('postgres_changes', {
             event: '*',
@@ -1124,7 +1080,7 @@
             filter: `room_code=eq.${roomCode}`
           }, (payload) => {
             if (payload.new && payload.new.state_json) {
-              applyRemoteState(payload.new.state_json);
+              pullLatestRoom();
             }
           })
           .on('postgres_changes', {
@@ -1133,7 +1089,7 @@
             table: 'orders',
             filter: `room_code=eq.${roomCode}`
           }, (payload) => {
-            if (state.viewerId !== 'ADMIN' || !payload.new) return;
+            if (isPlayer || !payload.new) return;
             const o = payload.new;
             if (o.round !== state.round || !o.role || !o.payload) return;
             state.submitted[o.role] = !!o.payload.submitted;
@@ -1147,6 +1103,13 @@
             render();
           })
           .subscribe();
+
+        // 2) 휴대폰 절전/웹소켓 끊김 대비 2초 자동 동기화(폴링)
+        setInterval(() => {
+          if (isPlayer) {
+            pullLatestRoom();
+          }
+        }, 2000);
 
         window._isCloudReady = true;
         window._syncPush = pushToRoom;
