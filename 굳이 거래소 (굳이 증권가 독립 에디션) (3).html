@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="ko" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>굳이 거래소 (굳이 증권가 독립 에디션)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Noto Sans KR', 'Inter', 'sans-serif'] },
+          colors: {
+            obsidian: '#09090b',
+            surface: '#121216',
+            card: '#18181f',
+            gold: { DEFAULT: '#d4af37', light: '#f3e5ab', dark: '#997a15' },
+            crimson: { DEFAULT: '#e11d48', dark: '#881337' },
+            emerald: { DEFAULT: '#10b981', dark: '#065f46' }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { background-color: #09090b; color: #f4f4f5; -webkit-tap-highlight-color: transparent; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .blank-box {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 1.15rem;
+      height: 1.35rem;
+      padding: 0 2px;
+      border-radius: 4px;
+      background: rgba(168, 85, 247, 0.25);
+      border: 1.5px solid #a855f7;
+      color: #e9d5ff;
+      font-weight: 900;
+      font-size: 0.72rem;
+      cursor: pointer;
+      transition: transform 0.1s;
+    }
+    .blank-box:active { transform: scale(0.94); }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col items-center pb-24">
+  <!-- 상단 헤더 -->
+  <header class="w-full max-w-xl sticky top-0 z-40 bg-obsidian/95 backdrop-blur border-b border-zinc-800/80 px-3 py-2.5 space-y-2">
+    <div class="flex items-center justify-between gap-2">
+      <div>
+        <div class="text-[10px] font-bold tracking-wider text-gold">GOODIETRIP STOCK EXCHANGE</div>
+        <h1 class="text-base font-black text-white">📈 굳이 거래소 <span id="header-mode-badge" class="ml-1 px-2 py-0.5 rounded bg-emerald/20 text-emerald text-[10px] font-bold">연습 1R</span></h1>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <span id="sync-badge" class="px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-400 text-[10px] font-bold">⚪ 오프라인</span>
+        <span id="timer-badge" class="hidden px-2.5 py-1.5 rounded-xl bg-zinc-900 border border-gold/50 text-gold text-[11px] font-black tabular-nums">⏱️ 01:30</span>
+        <button id="btn-mode-practice" onclick="startNewGame('PRACTICE')" class="px-2.5 py-1.5 rounded-xl bg-emerald/20 border border-emerald text-emerald text-[11px] font-black">🧪 연습 1R</button>
+        <button id="btn-mode-main" onclick="startNewGame('MAIN')" class="px-2.5 py-1.5 rounded-xl bg-zinc-900 border border-zinc-700 text-zinc-400 text-[11px] font-black">🔥 본게임 20R</button>
+      </div>
+    </div>
+    <!-- 7인 시점 전환 바 -->
+    <div id="viewer-bar" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar"></div>
+  </header>
+
+  <!-- 메인 컨테이너 -->
+  <main id="app-main" class="w-full max-w-xl px-3 pt-3 flex-1 space-y-3"></main>
+
+  <!-- 모달 레이어 -->
+  <div id="app-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" style="display:none;"></div>
+
+  <!-- 토스트 -->
+  <div id="app-toast" class="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-[100] transition-all duration-300 opacity-0 -translate-y-2"></div>
+
+  <script>
+    const STOCKS = [
+      { id: 'gd', name: '굳이엔터', icon: '🎬', color: '#a855f7' },
+      { id: 'tt', name: '뚝딱건설', icon: '🏗️', color: '#f59e0b' },
+      { id: 'tr', name: '트립항공', icon: '✈️', color: '#38bdf8' },
+      { id: 'mk', name: '먹방푸드', icon: '🍔', color: '#f43f5e' },
+      { id: 'ch', name: '충전전자', icon: '⚡', color: '#10b981' },
+      { id: 'bt', name: '별빛제약', icon: '💊', color: '#ec4899' }
+    ];
+
+    const DEFAULT_PLAYERS = [
+      { id: 'p1', name: '멤버 1', avatar: '🦊', coins: 3 },
+      { id: 'p2', name: '멤버 2', avatar: '🐺', coins: 3 },
+      { id: 'p3', name: '멤버 3', avatar: '🦉', coins: 3 },
+      { id: 'p4', name: '멤버 4', avatar: '🐻', coins: 3 },
+      { id: 'p5', name: '멤버 5', avatar: '🦁', coins: 3 },
+      { id: 'p6', name: '멤버 6', avatar: '🐉', coins: 3 },
+      { id: 'p7', name: '멤버 7', avatar: '🦅', coins: 3 }
+    ];
+
+    let state = {
+      mode: 'PRACTICE',
+      round: 1,
+      maxRounds: 1,
+      viewerId: 'p1',
+      players: JSON.parse(JSON.stringify(DEFAULT_PLAYERS)),
+      prices: {},
+      prevPrices: {},
+      history: {},
+      cash: {},
+      portfolios: {},
+      roundVolume: {},
+      myRoundTrades: {},
+      rumors: [],
+      revealedCells: {},
+      publicRevealedCells: [],
+      submitted: {},
+      adminShowRules: false,
+      lockedRole: null,
+      timerDuration: 90,
+      timerEndAt: null,
+      timerRemaining: 90
+    };
+
+    window._syncPush = () => {};
+    window._isCloudReady = false;
+    window._timerInterval = null;
+    window._autoSettledRound = null;
+    window._localChannel = null;
+    window._isApplyingLocal = false;
+
+    function updateSyncBadge(mode) {
+      const el = document.getElementById('sync-badge');
+      if (!el) return;
+      if (mode === 'cloud') {
+        el.textContent = '🟢 실시간';
+        el.className = 'px-2 py-1 rounded-lg bg-emerald/20 border border-emerald text-emerald text-[10px] font-bold';
+      } else if (mode === 'local') {
+        el.textContent = '🟡 탭 연동';
+        el.className = 'px-2 py-1 rounded-lg bg-amber-500/20 border border-gold text-gold text-[10px] font-bold';
+      } else {
+        el.textContent = '⚪ 오프라인';
+        el.className = 'px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-400 text-[10px] font-bold';
+      }
+    }
+
+    function applyRemoteState(data) {
+      if (!data || !Array.isArray(data.rumors) || data.rumors.length === 0) return;
+      const keepViewer = state.viewerId;
+      const keepLocked = state.lockedRole;
+      const keepAdminShow = state.adminShowRules;
+      Object.assign(state, data);
+      state.viewerId = keepViewer;
+      state.lockedRole = keepLocked;
+      state.adminShowRules = keepAdminShow;
+      if (state.round >= state.maxRounds && state.timerRemaining === 0 && !state.timerEndAt) {
+        render();
+        openResultModal();
+      } else {
+        render();
+      }
+    }
+
+    function getSyncPayload() {
+      return {
+        mode: state.mode,
+        round: state.round,
+        maxRounds: state.maxRounds,
+        players: state.players,
+        prices: state.prices,
+        prevPrices: state.prevPrices,
+        history: state.history,
+        cash: state.cash,
+        portfolios: state.portfolios,
+        roundVolume: state.roundVolume,
+        myRoundTrades: state.myRoundTrades,
+        rumors: state.rumors,
+        revealedCells: state.revealedCells,
+        publicRevealedCells: state.publicRevealedCells,
+        submitted: state.submitted,
+        timerDuration: state.timerDuration,
+        timerEndAt: state.timerEndAt,
+        timerRemaining: state.timerRemaining,
+        updatedAt: Date.now()
+      };
+    }
+
+    function initLocalTabSync() {
+      if (typeof BroadcastChannel === 'undefined') return;
+      try {
+        window._localChannel = new BroadcastChannel('goodie_stock_exchange_sync_v1');
+        if (!window._isCloudReady) updateSyncBadge('local');
+
+        window._localChannel.onmessage = (ev) => {
+          const msg = ev.data;
+          if (!msg || !msg.type) return;
+          if (msg.type === 'REQUEST_STATE') {
+            if (!state.lockedRole || state.lockedRole === 'ADMIN') {
+              window._localChannel.postMessage({ type: 'SYNC_STATE', payload: getSyncPayload() });
+            }
+          } else if (msg.type === 'SYNC_STATE' && msg.payload) {
+            window._isApplyingLocal = true;
+            applyRemoteState(msg.payload);
+            setTimeout(() => { window._isApplyingLocal = false; }, 30);
+          }
+        };
+
+        window._localChannel.postMessage({ type: 'REQUEST_STATE' });
+      } catch (e) {
+        console.error('Local tab sync error:', e);
+      }
+    }
+
+    function showToast(msg, color = 'gold') {
+      const el = document.getElementById('app-toast');
+      if (!el) return;
+      const cls = color === 'crimson' ? 'border-crimson text-rose-200' : color === 'emerald' ? 'border-emerald text-emerald-200' : 'border-gold text-amber-100';
+      el.innerHTML = `<div class="px-4 py-2 rounded-xl bg-zinc-900/95 border ${cls} shadow-2xl text-xs font-bold whitespace-nowrap">${msg}</div>`;
+      el.classList.remove('opacity-0', '-translate-y-2');
+      clearTimeout(window._t);
+      window._t = setTimeout(() => el.classList.add('opacity-0', '-translate-y-2'), 2400);
+    }
+
+    function getPlayer(id) {
+      return state.players.find(p => p.id === id) || state.players[0];
+    }
+
+    function calcTotalAsset(pid) {
+      let total = state.cash[pid] || 0;
+      const pf = state.portfolios[pid] || {};
+      STOCKS.forEach(s => {
+        total += (pf[s.id] || 0) * (state.prices[s.id] || 10000);
+      });
+      return total;
+    }
+
+    function pickEffect() {
+      const opts = [
+        { text: '+200원', type: 'FLAT', val: 200 },
+        { text: '+1000원', type: 'FLAT', val: 1000 },
+        { text: '+1500원', type: 'FLAT', val: 1500 },
+        { text: '+3000원', type: 'FLAT', val: 3000 },
+        { text: '+15000원', type: 'FLAT', val: 15000 },
+        { text: '-500원', type: 'FLAT', val: -500 },
+        { text: '-1500원', type: 'FLAT', val: -1500 },
+        { text: '+10%', type: 'PCT', val: 10 },
+        { text: '+20%', type: 'PCT', val: 20 },
+        { text: '-10%', type: 'PCT', val: -10 },
+        { text: '-15%', type: 'PCT', val: -15 }
+      ];
+      return opts[Math.floor(Math.random() * opts.length)];
+    }
+
+    function generateRandomRumors(count) {
+      const list = [];
+      for (let r = 0; r < count; r++) {
+        const rules = STOCKS.map(s => {
+          const others = STOCKS.filter(x => x.id !== s.id);
+          const other = others[Math.floor(Math.random() * others.length)];
+          const eff = pickEffect();
+          const patternType = Math.floor(Math.random() * 5);
+          let tokens = [];
+          let meta = { type: patternType, otherId: other.id, eff };
+
+          if (patternType === 0) {
+            const cmp = Math.random() > 0.5 ? '많을' : '적을';
+            meta.cmp = cmp;
+            tokens = [
+              { text: `${other.name}의`, mask: true },
+              { text: '거래량이', mask: true },
+              { text: `${s.name}보다`, mask: false },
+              { text: cmp, mask: true },
+              { text: '경우,', mask: false },
+              { text: eff.text, mask: true }
+            ];
+          } else if (patternType === 1) {
+            const dir = Math.random() > 0.5 ? '많은' : '적은';
+            meta.dir = dir;
+            tokens = [
+              { text: '보유자가', mask: true },
+              { text: '가장', mask: true },
+              { text: dir, mask: true },
+              { text: '기업일', mask: false },
+              { text: '경우,', mask: false },
+              { text: eff.text, mask: true }
+            ];
+          } else if (patternType === 2) {
+            const parity = Math.random() > 0.5 ? '짝수' : '홀수';
+            meta.parity = parity;
+            tokens = [
+              { text: '라운드', mask: true },
+              { text: '숫자가', mask: false },
+              { text: `${parity}일`, mask: true },
+              { text: '경우,', mask: false },
+              { text: eff.text, mask: true }
+            ];
+          } else if (patternType === 3) {
+            const rank = Math.random() > 0.5 ? '높은' : '낮은';
+            meta.rank = rank;
+            tokens = [
+              { text: '현재', mask: false },
+              { text: '가격이', mask: true },
+              { text: '가장', mask: true },
+              { text: rank, mask: true },
+              { text: '기업일', mask: false },
+              { text: '경우,', mask: false },
+              { text: eff.text, mask: true }
+            ];
+          } else {
+            const move = Math.random() > 0.5 ? '상승' : '하락';
+            meta.move = move;
+            tokens = [
+              { text: `${other.name}의`, mask: true },
+              { text: '가격이', mask: true },
+              { text: `${move}할`, mask: true },
+              { text: '경우,', mask: false },
+              { text: eff.text, mask: true }
+            ];
+          }
+
+          return { stockId: s.id, name: s.name, icon: s.icon, tokens, meta };
+        });
+        list.push(rules);
+      }
+      return list;
+    }
+
+    function startNewGame(mode) {
+      state.mode = mode;
+      state.round = 1;
+      state.maxRounds = mode === 'PRACTICE' ? 1 : 20;
+      state.prices = {};
+      state.prevPrices = {};
+      state.history = {};
+      state.roundVolume = {};
+      STOCKS.forEach(s => {
+        state.prices[s.id] = 10000;
+        state.prevPrices[s.id] = 10000;
+        state.history[s.id] = [10000];
+        state.roundVolume[s.id] = 0;
+      });
+      state.players = JSON.parse(JSON.stringify(DEFAULT_PLAYERS));
+      state.cash = {};
+      state.portfolios = {};
+      state.revealedCells = {};
+      state.publicRevealedCells = [];
+      state.submitted = {};
+      state.myRoundTrades = {};
+      state.players.forEach(p => {
+        state.cash[p.id] = 100000;
+        state.portfolios[p.id] = {};
+        state.myRoundTrades[p.id] = {};
+        STOCKS.forEach(s => {
+          state.portfolios[p.id][s.id] = 0;
+          state.myRoundTrades[p.id][s.id] = { buy: 0, sell: 0 };
+        });
+        state.revealedCells[p.id] = [];
+        state.submitted[p.id] = false;
+      });
+      state.rumors = generateRandomRumors(state.maxRounds);
+      state.timerEndAt = null;
+      state.timerRemaining = state.timerDuration;
+      window._autoSettledRound = null;
+      closeResultModal();
+      showToast(mode === 'PRACTICE' ? '🧪 연습 게임(1R)이 시작되었습니다.' : '🔥 본 게임(20R)이 시작되었습니다!', 'emerald');
+      pushState();
+      render();
+    }
+
+    function switchViewer(id) {
+      if (state.lockedRole) return;
+      state.viewerId = id;
+      render();
+    }
+
+    function toggleAdminShowRules() {
+      state.adminShowRules = !state.adminShowRules;
+      render();
+    }
+
+    function rerollCurrentRumor() {
+      const fresh = generateRandomRumors(1)[0];
+      state.rumors[state.round - 1] = fresh;
+      state.revealedCells = {};
+      state.publicRevealedCells = [];
+      state.players.forEach(p => { state.revealedCells[p.id] = []; });
+      state.adminShowRules = false;
+      showToast(`🔄 ${state.round}R 정답 규칙표가 새로 생성되었습니다!`, 'gold');
+      pushState();
+      render();
+    }
+
+    function trade(stockId, delta) {
+      const me = getPlayer(state.viewerId);
+      const price = state.prices[stockId] || 10000;
+      const pf = state.portfolios[me.id];
+      if (delta > 0) {
+        if ((state.cash[me.id] || 0) < price) {
+          showToast('보유 현금이 부족합니다!', 'crimson');
+          return;
+        }
+        state.cash[me.id] -= price;
+        pf[stockId] = (pf[stockId] || 0) + 1;
+        state.roundVolume[stockId] = (state.roundVolume[stockId] || 0) + 1;
+        state.myRoundTrades[me.id][stockId].buy += 1;
+      } else {
+        if ((pf[stockId] || 0) <= 0) {
+          showToast('매도할 주식이 없습니다!', 'crimson');
+          return;
+        }
+        state.cash[me.id] += price;
+        pf[stockId] -= 1;
+        state.roundVolume[stockId] = (state.roundVolume[stockId] || 0) + 1;
+        state.myRoundTrades[me.id][stockId].sell += 1;
+      }
+      pushState();
+      render();
+    }
+
+    function revealRandomCell() {
+      const me = getPlayer(state.viewerId);
+      if ((me.coins || 0) < 1) {
+        showToast('굳이코인이 부족합니다!', 'crimson');
+        return;
+      }
+      const roundRules = state.rumors[state.round - 1] || [];
+      const mine = state.revealedCells[me.id] || [];
+      const pub = state.publicRevealedCells || [];
+      const hiddenKeys = [];
+      roundRules.forEach((rule, rIdx) => {
+        rule.tokens.forEach((tk, tIdx) => {
+          const key = `${rIdx}-${tIdx}`;
+          if (tk.mask && !mine.includes(key) && !pub.includes(key)) {
+            hiddenKeys.push({ key, name: rule.name, text: tk.text });
+          }
+        });
+      });
+      if (hiddenKeys.length === 0) {
+        showToast('이미 모든 빈칸이 공개되었습니다.', 'gold');
+        return;
+      }
+      const pick = hiddenKeys[Math.floor(Math.random() * hiddenKeys.length)];
+      me.coins -= 1;
+      state.revealedCells[me.id].push(pick.key);
+      showToast(`🔓 [${pick.name}] 빈칸 공개: "${pick.text}" (-1 코인)`, 'gold');
+      pushState();
+      render();
+    }
+
+    function revealCell(rIdx, tIdx) {
+      if (state.viewerId === 'ADMIN') return;
+      const me = getPlayer(state.viewerId);
+      const key = `${rIdx}-${tIdx}`;
+      const mine = state.revealedCells[me.id] || [];
+      const pub = state.publicRevealedCells || [];
+      if (mine.includes(key) || pub.includes(key)) return;
+      if ((me.coins || 0) < 1) {
+        showToast('굳이코인이 부족합니다!', 'crimson');
+        return;
+      }
+      const rule = (state.rumors[state.round - 1] || [])[rIdx];
+      if (!rule) return;
+      const token = rule.tokens[tIdx];
+      if (!token || !token.mask) return;
+      me.coins -= 1;
+      state.revealedCells[me.id].push(key);
+      showToast(`🔓 [${rule.name}] 선택 빈칸 공개: "${token.text}" (-1 코인)`, 'gold');
+      pushState();
+      render();
+    }
+
+    function revealPublicCells(count) {
+      const roundRules = state.rumors[state.round - 1] || [];
+      const pub = state.publicRevealedCells || [];
+      const hidden = [];
+      roundRules.forEach((rule, rIdx) => {
+        rule.tokens.forEach((tk, tIdx) => {
+          const key = `${rIdx}-${tIdx}`;
+          if (tk.mask && !pub.includes(key)) hidden.push(key);
+        });
+      });
+      let opened = 0;
+      for (let i = 0; i < count && hidden.length > 0; i++) {
+        const idx = Math.floor(Math.random() * hidden.length);
+        pub.push(hidden.splice(idx, 1)[0]);
+        opened++;
+      }
+      state.publicRevealedCells = pub;
+      return opened;
+    }
+
+    function confirmOrder() {
+      const me = getPlayer(state.viewerId);
+      state.submitted[me.id] = true;
+      showToast(`${me.name}님의 ${state.round}R 주문이 확정되었습니다.`, 'emerald');
+      pushState();
+      render();
+    }
+
+    function settleRound() {
+      const roundRules = state.rumors[state.round - 1] || [];
+      const oldPrices = { ...state.prices };
+      STOCKS.forEach(s => { state.prevPrices[s.id] = oldPrices[s.id]; });
+
+      // 보유자 수 계산
+      const holderCounts = {};
+      STOCKS.forEach(s => {
+        holderCounts[s.id] = state.players.filter(p => (state.portfolios[p.id][s.id] || 0) > 0).length;
+      });
+      const maxHolders = Math.max(...Object.values(holderCounts));
+      const minHolders = Math.min(...Object.values(holderCounts));
+      const maxPrice = Math.max(...Object.values(oldPrices));
+      const minPrice = Math.min(...Object.values(oldPrices));
+
+      roundRules.forEach(rule => {
+        const m = rule.meta;
+        let hit = false;
+        if (m.type === 0) {
+          const vSelf = state.roundVolume[rule.stockId] || 0;
+          const vOther = state.roundVolume[m.otherId] || 0;
+          hit = m.cmp === '많을' ? vOther > vSelf : vOther < vSelf;
+        } else if (m.type === 1) {
+          hit = m.dir === '많은' ? holderCounts[rule.stockId] === maxHolders && maxHolders > 0 : holderCounts[rule.stockId] === minHolders;
+        } else if (m.type === 2) {
+          hit = m.parity === '짝수' ? state.round % 2 === 0 : state.round % 2 === 1;
+        } else if (m.type === 3) {
+          hit = m.rank === '높은' ? oldPrices[rule.stockId] === maxPrice : oldPrices[rule.stockId] === minPrice;
+        } else {
+          const prevOther = state.prevPrices[m.otherId] || oldPrices[m.otherId];
+          const hist = state.history[m.otherId] || [prevOther];
+          const before = hist.length >= 2 ? hist[hist.length - 2] : prevOther;
+          hit = m.move === '상승' ? oldPrices[m.otherId] >= before : oldPrices[m.otherId] < before;
+        }
+        if (hit) {
+          let p = state.prices[rule.stockId];
+          if (m.eff.type === 'FLAT') p += m.eff.val;
+          else p = Math.round((p * (100 + m.eff.val)) / 100);
+          state.prices[rule.stockId] = Math.max(1000, p);
+        }
+        state.history[rule.stockId].push(state.prices[rule.stockId]);
+      });
+
+      if (state.round >= state.maxRounds) {
+        state.timerEndAt = null;
+        state.timerRemaining = 0;
+        pushState();
+        render();
+        openResultModal();
+      } else {
+        state.round += 1;
+        state.timerEndAt = null;
+        state.timerRemaining = state.timerDuration;
+        window._autoSettledRound = null;
+        state.revealedCells = {};
+        state.publicRevealedCells = [];
+        STOCKS.forEach(s => { state.roundVolume[s.id] = 0; });
+        state.players.forEach(p => {
+          state.revealedCells[p.id] = [];
+          state.submitted[p.id] = false;
+          state.myRoundTrades[p.id] = {};
+          STOCKS.forEach(s => { state.myRoundTrades[p.id][s.id] = { buy: 0, sell: 0 }; });
+        });
+        if (state.round === 5 || state.round === 10) {
+          const opened = revealPublicCells(4);
+          showToast(`📢 ${state.round}R 공개! 공통 빈칸 ${opened}개가 열렸습니다.`, 'emerald');
+        }
+        pushState();
+        render();
+      }
+    }
+
+    function pushState() {
+      if (window._localChannel && !window._isApplyingLocal) {
+        try {
+          window._localChannel.postMessage({ type: 'SYNC_STATE', payload: getSyncPayload() });
+        } catch (e) {}
+      }
+      if (typeof window._syncPush === 'function') {
+        window._syncPush();
+      }
+    }
+
+    function renderMiniChart(stockId, color) {
+      const pts = state.history[stockId] || [10000];
+      const max = Math.max(...pts, 12000);
+      const min = Math.min(...pts, 8000);
+      const range = Math.max(max - min, 1000);
+      const w = 120, h = 28;
+      if (pts.length === 1) {
+        return `<svg viewBox="0 0 ${w} ${h}" class="w-full h-7"><line x1="0" y1="${h/2}" x2="${w}" y2="${h/2}" stroke="${color}" stroke-width="2" stroke-dasharray="3 3" opacity="0.7"/></svg>`;
+      }
+      const d = pts.map((v, i) => {
+        const x = (i / (pts.length - 1)) * w;
+        const y = h - 3 - ((v - min) / range) * (h - 6);
+        return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+      return `<svg viewBox="0 0 ${w} ${h}" class="w-full h-7"><path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    }
+
+    function closeResultModal() {
+      const el = document.getElementById('app-modal');
+      if (!el) return;
+      el.classList.add('hidden');
+      el.style.display = 'none';
+      el.innerHTML = '';
+    }
+
+    function openResultModal() {
+      const el = document.getElementById('app-modal');
+      if (!el) return;
+      const ranked = state.players.map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
+      el.innerHTML = `
+        <div class="w-full max-w-sm rounded-2xl bg-surface border border-gold p-4 space-y-3 shadow-2xl">
+          <div class="text-center">
+            <div class="text-xs font-bold text-gold">FINAL RESULT (${state.mode === 'PRACTICE' ? '연습 1R' : '본게임 20R'})</div>
+            <h2 class="text-xl font-black text-white mt-0.5">🏆 최종 순위</h2>
+          </div>
+          <div class="space-y-1.5 max-h-72 overflow-y-auto">
+            ${ranked.map((r, i) => `
+              <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-zinc-900 border ${i === 0 ? 'border-gold' : 'border-zinc-800'}">
+                <div class="flex items-center gap-2">
+                  <span class="text-sm font-black ${i === 0 ? 'text-gold' : 'text-zinc-400'}">${i + 1}위</span>
+                  <span class="text-lg">${r.p.avatar}</span>
+                  <span class="text-sm font-bold text-white">${r.p.name}</span>
+                </div>
+                <span class="text-sm font-black text-emerald">${r.total.toLocaleString()}원</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="closeResultModal()" class="py-2.5 rounded-xl bg-zinc-800 text-zinc-200 font-bold text-xs">창 닫기</button>
+            <button onclick="startNewGame(state.mode)" class="py-2.5 rounded-xl bg-gold text-obsidian font-black text-xs">다시 시작</button>
+          </div>
+        </div>
+      `;
+      el.classList.remove('hidden');
+      el.style.display = 'flex';
+    }
+
+    function render() {
+      const modeBadge = document.getElementById('header-mode-badge');
+      if (modeBadge) {
+        modeBadge.textContent = `${state.mode === 'PRACTICE' ? '연습' : '본게임'} ${state.round}/${state.maxRounds}R`;
+      }
+
+      const vBar = document.getElementById('viewer-bar');
+      if (vBar) {
+        if (state.lockedRole) {
+          const label = state.lockedRole === 'ADMIN' ? '👑 관리자 전용 화면' : `${getPlayer(state.lockedRole).avatar} ${getPlayer(state.lockedRole).name} 전용 화면`;
+          vBar.innerHTML = `<div class="px-2.5 py-1 rounded-lg bg-zinc-900 border border-gold/40 text-[11px] font-bold text-gold">🔒 ${label} (타인 열람 차단됨)</div>`;
+        } else {
+          vBar.innerHTML = `
+            <button onclick="switchViewer('ADMIN')" class="px-2.5 py-1 rounded-lg text-[11px] font-black shrink-0 border ${state.viewerId === 'ADMIN' ? 'bg-purple-600 text-white border-purple-300' : 'bg-zinc-900 text-purple-300 border-purple-500/40'}">👑 관리자</button>
+            ${state.players.map(p => `
+              <button onclick="switchViewer('${p.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 border ${state.viewerId === p.id ? 'bg-gold text-obsidian border-gold' : 'bg-zinc-900 text-zinc-300 border-zinc-700'}">
+                ${p.avatar} ${p.name}
+              </button>
+            `).join('')}
+          `;
+        }
+      }
+
+      const roundRules = state.rumors[state.round - 1] || [];
+
+      if (state.viewerId === 'ADMIN') {
+        const ranked = state.players.map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
+        document.getElementById('app-main').innerHTML = `
+          <div class="p-3.5 rounded-2xl bg-purple-950/40 border border-purple-400/50 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <div class="text-[10px] font-bold text-purple-300">HOST / ADMIN DASHBOARD</div>
+                <div class="text-base font-black text-white">👑 관리자 전용 전광판 (참가자 비노출)</div>
+              </div>
+              <button onclick="settleRound()" class="px-3.5 py-2 rounded-xl bg-gold text-obsidian font-black text-xs shrink-0">
+                🔔 ${state.round}R 장 마감 ▶
+              </button>
+            </div>
+            <div class="pt-2 border-t border-purple-400/20 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <button onclick="toggleTimer()" class="px-3 py-1.5 rounded-xl ${state.timerEndAt ? 'bg-rose-500 text-white' : 'bg-emerald text-white'} font-black text-[11px]">
+                  ${state.timerEndAt ? '⏸ 일시정지' : '▶ 타이머 시작'}
+                </button>
+                <span class="px-2.5 py-1 rounded-lg bg-zinc-950 border border-purple-400/40 text-xs font-black text-gold tabular-nums">⏱️ ${formatTime(getRemainingSec())}</span>
+              </div>
+              <div class="flex items-center gap-1">
+                ${[60, 90, 120].map(sec => `
+                  <button onclick="setTimerDuration(${sec})" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${state.timerDuration === sec ? 'bg-purple-500 text-white border-purple-300' : 'bg-zinc-900 text-zinc-300 border-zinc-700'}">${sec}초</button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="p-3 rounded-2xl bg-card border border-purple-500/40 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-xs font-black text-purple-200">📜 ${state.round}R 기업별 정답 규칙표</div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="rerollCurrentRumor()" class="px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-600 text-[10px] font-bold text-zinc-200">🔄 규칙 새로고침</button>
+                <button onclick="toggleAdminShowRules()" class="px-2.5 py-1 rounded-lg bg-purple-600 text-[10px] font-black text-white">
+                  ${state.adminShowRules ? '🙈 숨기기' : '👁️ 정답 잠깐 보기'}
+                </button>
+              </div>
+            </div>
+            ${state.adminShowRules ? `
+              <div class="space-y-1.5 pt-1">
+                ${roundRules.map(rule => `
+                  <div class="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200">
+                    <span class="font-black text-purple-300 mr-1">${rule.icon} ${rule.name}:</span>
+                    ${rule.tokens.map(t => t.mask ? `<span class="text-gold font-bold">${t.text}</span>` : t.text).join(' ')}
+                  </div>
+                `).join('')}
+              </div>
+            ` : `
+              <div class="py-4 text-center rounded-xl bg-zinc-950 border border-dashed border-purple-500/30 text-[11px] text-zinc-400">
+                스포일러 방지를 위해 정답 규칙표가 가려져 있습니다.
+              </div>
+            `}
+          </div>
+
+          <div class="p-3 rounded-2xl bg-card border border-zinc-800 space-y-2">
+            <div class="text-xs font-black text-white">👥 7인 실시간 자산 및 주문 확정 현황</div>
+            <div class="space-y-1.5">
+              ${ranked.map((r, i) => `
+                <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
+                  <div class="flex items-center gap-2">
+                    <span class="font-black text-zinc-500 w-5">${i + 1}</span>
+                    <span class="text-base">${r.p.avatar}</span>
+                    <span class="font-bold text-white">${r.p.name}</span>
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${state.submitted[r.p.id] ? 'bg-emerald/20 text-emerald' : 'bg-zinc-800 text-zinc-400'}">
+                      ${state.submitted[r.p.id] ? '✅ 확정' : '⏳ 대기'}
+                    </span>
+                  </div>
+                  <div class="text-right">
+                    <div class="font-black text-emerald">${r.total.toLocaleString()}원</div>
+                    <div class="text-[10px] text-zinc-400">현금 ${(state.cash[r.p.id] || 0).toLocaleString()} · 🪙${r.p.coins}</div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      const me = getPlayer(state.viewerId);
+      const total = calcTotalAsset(me.id);
+      const mineRevealed = state.revealedCells[me.id] || [];
+      const pubRevealed = state.publicRevealedCells || [];
+
+      document.getElementById('app-main').innerHTML = `
+        <!-- 내 자산 요약 -->
+        <div class="p-3.5 rounded-2xl bg-card border border-gold/40 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <div class="w-11 h-11 rounded-full bg-zinc-800 border border-gold/60 flex items-center justify-center text-2xl">${me.avatar}</div>
+            <div>
+              <div class="text-sm font-black text-white">${me.name}</div>
+              <div class="text-xs font-bold text-gold">🪙 굳이코인 ${me.coins}개</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-3 text-right">
+            <div>
+              <div class="text-[10px] text-zinc-400">보유 현금</div>
+              <div class="text-lg font-black text-sky-300">${(state.cash[me.id] || 0).toLocaleString()}원</div>
+            </div>
+            <div>
+              <div class="text-[10px] text-zinc-400">총자산</div>
+              <div class="text-lg font-black text-emerald">${total.toLocaleString()}원</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 보라색 기업별 주가 변동 규칙표 -->
+        <div class="p-3 rounded-2xl bg-purple-950/30 border border-purple-500/40 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-black text-purple-200">🔮 ${state.round}R 기업별 주가 변동 규칙표</div>
+              <div class="text-[10px] text-purple-300/80">원하는 보라색 □ 칸을 클릭하면 코인 1개로 공개됩니다.</div>
+            </div>
+            <button onclick="revealRandomCell()" class="px-2.5 py-1.5 rounded-xl bg-purple-600 text-white text-[10px] font-black shrink-0">🔓 빈칸 1개 공개 (🪙1)</button>
+          </div>
+          <div class="space-y-1.5">
+            ${roundRules.map((rule, rIdx) => `
+              <div class="px-2.5 py-2 rounded-xl bg-zinc-950/90 border border-purple-500/30 text-xs leading-relaxed">
+                <span class="font-black text-purple-300 mr-1">${rule.icon} ${rule.name}:</span>
+                ${rule.tokens.map((tk, tIdx) => {
+                  const key = `${rIdx}-${tIdx}`;
+                  if (!tk.mask) return `<span class="text-zinc-200 mr-1">${tk.text}</span>`;
+                  if (pubRevealed.includes(key)) {
+                    return `<span class="px-1.5 py-0.5 mr-1 rounded bg-emerald/25 border border-emerald text-emerald-200 font-black">${tk.text}</span>`;
+                  }
+                  if (mineRevealed.includes(key)) {
+                    return `<span class="px-1.5 py-0.5 mr-1 rounded bg-amber-400/25 border border-gold text-amber-200 font-black">${tk.text}</span>`;
+                  }
+                  return `<span onclick="revealCell(${rIdx}, ${tIdx})" class="blank-box mr-1">${'□'.repeat(Math.max(1, tk.text.length))}</span>`;
+                }).join('')}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <!-- 6개 기업 종목 카드 & 매수/매도 -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          ${STOCKS.map(s => {
+            const price = state.prices[s.id] || 10000;
+            const prev = state.prevPrices[s.id] || price;
+            const diff = price - prev;
+            const pct = prev > 0 ? ((diff / prev) * 100).toFixed(1) : '0.0';
+            const qty = (state.portfolios[me.id] && state.portfolios[me.id][s.id]) || 0;
+            const myTrade = (state.myRoundTrades[me.id] && state.myRoundTrades[me.id][s.id]) || { buy: 0, sell: 0 };
+            const diffCls = diff > 0 ? 'text-rose-400' : diff < 0 ? 'text-sky-400' : 'text-zinc-400';
+            return `
+              <div class="p-3 rounded-2xl bg-card border border-zinc-800 space-y-2">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <div class="text-sm font-black text-white">${s.icon} ${s.name}</div>
+                    <div class="text-[10px] mt-0.5 flex items-center gap-1.5">
+                      <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 font-bold">매수 ${myTrade.buy}</span>
+                      <span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-bold">매도 ${myTrade.sell}</span>
+                    </div>
+                  </div>
+                  <div class="text-right">
+                    <div class="text-sm font-black text-white tabular-nums">${price.toLocaleString()}원</div>
+                    <div class="text-[10px] font-bold ${diffCls} tabular-nums">${diff > 0 ? '▲' : diff < 0 ? '▼' : '-'} ${Math.abs(diff).toLocaleString()} (${pct}%)</div>
+                  </div>
+                </div>
+                ${renderMiniChart(s.id, s.color)}
+                <div class="flex items-center justify-between gap-2 pt-1">
+                  <button onclick="trade('${s.id}', -1)" class="flex-1 py-2 rounded-xl bg-sky-600/25 hover:bg-sky-600/40 border border-sky-500/50 text-sky-200 font-black text-xs active:scale-95">매도</button>
+                  <div class="px-2.5 py-1.5 rounded-xl bg-zinc-950 border ${qty > 0 ? 'border-gold/60' : 'border-zinc-800'} text-center min-w-[66px]">
+                    <div class="text-[9px] text-zinc-400 leading-none">보유</div>
+                    <div class="text-sm font-black ${qty > 0 ? 'text-gold' : 'text-zinc-500'} leading-tight tabular-nums">${qty}주</div>
+                  </div>
+                  <button onclick="trade('${s.id}', 1)" class="flex-1 py-2 rounded-xl bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/50 text-rose-200 font-black text-xs active:scale-95">매수</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <!-- 주문 확정 버튼 -->
+        <div class="pt-1 pb-4">
+          <button onclick="confirmOrder()" class="w-full py-3.5 rounded-2xl font-black text-sm shadow-lg transition active:scale-[0.99] ${state.submitted[me.id] ? 'bg-emerald/20 border border-emerald text-emerald' : 'bg-gold text-obsidian'}">
+            ${state.submitted[me.id] ? `✅ ${state.round}R 주문 확정 완료 (수정 가능)` : `📩 ${state.round}R 내 주문 확정`}
+          </button>
+        </div>
+      `;
+    }
+
+    function getRemainingSec() {
+      if (state.timerEndAt) {
+        return Math.max(0, Math.ceil((state.timerEndAt - Date.now()) / 1000));
+      }
+      return Math.max(0, Math.ceil(state.timerRemaining ?? state.timerDuration ?? 90));
+    }
+
+    function formatTime(sec) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    function setTimerDuration(sec) {
+      state.timerDuration = sec;
+      state.timerEndAt = null;
+      state.timerRemaining = sec;
+      pushState();
+      render();
+    }
+
+    function toggleTimer() {
+      if (state.timerEndAt) {
+        state.timerRemaining = getRemainingSec();
+        state.timerEndAt = null;
+      } else {
+        const rem = getRemainingSec() > 0 ? getRemainingSec() : (state.timerDuration || 90);
+        state.timerEndAt = Date.now() + rem * 1000;
+        state.timerRemaining = rem;
+      }
+      pushState();
+      render();
+    }
+
+    function startTimerLoop() {
+      if (window._timerInterval) clearInterval(window._timerInterval);
+      window._timerInterval = setInterval(() => {
+        const rem = getRemainingSec();
+        const badge = document.getElementById('timer-badge');
+        if (badge) {
+          badge.textContent = `⏱️ ${formatTime(rem)}`;
+          badge.classList.toggle('hidden', !state.timerEndAt && rem === state.timerDuration);
+        }
+        if (state.timerEndAt && rem === 0 && window._autoSettledRound !== state.round) {
+          window._autoSettledRound = state.round;
+          if (!state.lockedRole || state.lockedRole === 'ADMIN') {
+            settleRound();
+          }
+        }
+      }, 250);
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      const params = new URLSearchParams(window.location.search);
+      const roleParam = params.get('role');
+      if (roleParam === 'admin') {
+        state.lockedRole = 'ADMIN';
+        state.viewerId = 'ADMIN';
+      } else if (/^p[1-7]$/.test(roleParam)) {
+        state.lockedRole = roleParam;
+        state.viewerId = roleParam;
+      }
+      startTimerLoop();
+      startNewGame('PRACTICE');
+      initLocalTabSync();
+    });
+  </script>
+
+  <!-- 실시간 멀티플레이 동기화 모듈 (공통 규칙표 · 공통 타이머 · 실시간 자산) -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    async function initCloudSync() {
+      if (typeof __firebase_config === 'undefined') return;
+      try {
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+        if (!auth.currentUser) return;
+
+        const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'goodie_stock_room', 'main');
+        let isApplyingRemote = false;
+
+        window._isCloudReady = true;
+        if (typeof updateSyncBadge === 'function') updateSyncBadge('cloud');
+        window._syncPush = async () => {
+          if (isApplyingRemote || !auth.currentUser) return;
+          try {
+            const payload = {
+              mode: state.mode,
+              round: state.round,
+              maxRounds: state.maxRounds,
+              players: state.players,
+              prices: state.prices,
+              prevPrices: state.prevPrices,
+              history: state.history,
+              cash: state.cash,
+              portfolios: state.portfolios,
+              roundVolume: state.roundVolume,
+              myRoundTrades: state.myRoundTrades,
+              // Firestore는 중첩 배열(Array inside Array)을 지원하지 않으므로 JSON 문자열로 저장
+              rumorsJson: JSON.stringify(state.rumors || []),
+              revealedCells: state.revealedCells,
+              publicRevealedCells: state.publicRevealedCells,
+              submitted: state.submitted,
+              timerDuration: state.timerDuration,
+              timerEndAt: state.timerEndAt,
+              timerRemaining: state.timerRemaining,
+              updatedAt: Date.now()
+            };
+            await setDoc(roomRef, payload, { merge: true });
+          } catch (e) {
+            console.error('Sync push error:', e);
+          }
+        };
+
+        onSnapshot(roomRef, (snap) => {
+          if (!snap.exists()) return;
+          const data = snap.data();
+          const parsedRumors = data && data.rumorsJson
+            ? JSON.parse(data.rumorsJson)
+            : (data && data.rumors ? data.rumors : []);
+          if (!data || parsedRumors.length === 0) return;
+          isApplyingRemote = true;
+          const keepViewer = state.viewerId;
+          const keepLocked = state.lockedRole;
+          const keepAdminShow = state.adminShowRules;
+
+          const { rumorsJson, ...rest } = data;
+          Object.assign(state, rest);
+          state.rumors = parsedRumors;
+          state.viewerId = keepViewer;
+          state.lockedRole = keepLocked;
+          state.adminShowRules = keepAdminShow;
+
+          if (state.round >= state.maxRounds && state.timerRemaining === 0 && !state.timerEndAt) {
+            render();
+            openResultModal();
+          } else {
+            render();
+          }
+          setTimeout(() => { isApplyingRemote = false; }, 50);
+        }, (err) => {
+          console.error('Sync listen error:', err);
+        });
+      } catch (e) {
+        console.error('Cloud init error:', e);
+      }
+    }
+
+    initCloudSync();
+  </script>
+
+  <!-- Supabase Realtime 외부 호스팅 실시간 동기화 (키 입력 시 자동 활성화) -->
+  <script type="module">
+    import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+    // 여기에 본인 Supabase Project URL과 anon public key를 붙여넣으세요.
+    const SUPABASE_URL = "";
+    const SUPABASE_ANON_KEY = "";
+
+    async function initSupabaseSync() {
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const roomCode = (params.get('room') || 'GOODIE1').toUpperCase().trim();
+        const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        const pushToRoom = async () => {
+          const payload = getSyncPayload();
+          await sb.from('game_rooms').upsert({
+            room_code: roomCode,
+            round: state.round,
+            phase: state.timerEndAt ? 'trading' : 'lobby',
+            round_end_at: state.timerEndAt ? new Date(state.timerEndAt).toISOString() : null,
+            state_json: payload,
+            updated_at: new Date().toISOString()
+          });
+
+          // 플레이어 본인 주문은 orders 테이블에도 upsert
+          if (state.viewerId && /^p[1-7]$/.test(state.viewerId)) {
+            await sb.from('orders').upsert({
+              room_code: roomCode,
+              round: state.round,
+              role: state.viewerId,
+              payload: {
+                submitted: !!state.submitted[state.viewerId],
+                cash: state.cash[state.viewerId] || 0,
+                portfolio: state.portfolios[state.viewerId] || {},
+                coins: (getPlayer(state.viewerId) || {}).coins || 0
+              },
+              submitted_at: new Date().toISOString()
+            }, { onConflict: 'room_code,round,role' });
+          }
+        };
+
+        // 최초 1회 방 상태 불러오기
+        const { data: room } = await sb
+          .from('game_rooms')
+          .select('*')
+          .eq('room_code', roomCode)
+          .maybeSingle();
+
+        if (room && room.state_json) {
+          applyRemoteState(room.state_json);
+        }
+
+        // game_rooms 실시간 구독 (공통 규칙표 · 공통 타이머)
+        sb.channel(`room-${roomCode}`)
+          .on('postgres_changes', {
+            event: '*',
+            schema: 'public',
+            table: 'game_rooms',
+            filter: `room_code=eq.${roomCode}`
+          }, (payload) => {
+            if (payload.new && payload.new.state_json) {
+              applyRemoteState(payload.new.state_json);
+            }
+          })
+          .on('postgres_changes', {
+            event: '*',
+            schema: 'public',
+            table: 'orders',
+            filter: `room_code=eq.${roomCode}`
+          }, (payload) => {
+            if (state.viewerId !== 'ADMIN' || !payload.new) return;
+            const o = payload.new;
+            if (o.round !== state.round || !o.role || !o.payload) return;
+            state.submitted[o.role] = !!o.payload.submitted;
+            state.cash[o.role] = o.payload.cash;
+            state.portfolios[o.role] = o.payload.portfolio;
+            const pl = getPlayer(o.role);
+            if (pl) pl.coins = o.payload.coins;
+            render();
+          })
+          .subscribe();
+
+        window._isCloudReady = true;
+        window._syncPush = pushToRoom;
+        if (typeof updateSyncBadge === 'function') updateSyncBadge('cloud');
+      } catch (e) {
+        console.error('Supabase sync error:', e);
+      }
+    }
+
+    initSupabaseSync();
+  </script>
+</body>
+</html>
