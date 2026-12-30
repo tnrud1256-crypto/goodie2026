@@ -1120,54 +1120,61 @@
           }
         };
 
-        // 최초 1회 방 상태 불러오기
-        await pullLatestRoom();
+        const pullLatestOrdersForAdmin = async () => {
+          if (isPlayer) return;
+          const { data: orderRows, error } = await sb
+            .from('orders')
+            .select('*')
+            .eq('room_code', roomCode)
+            .eq('round', state.round);
+          if (error || !Array.isArray(orderRows) || orderRows.length === 0) return;
 
-        // 1) 실시간 웹소켓 구독
-        sb.channel(`room-${roomCode}`)
-          .on('postgres_changes', {
-            event: '*',
-            schema: 'public',
-            table: 'game_rooms',
-            filter: `room_code=eq.${roomCode}`
-          }, (payload) => {
-            if (payload.new && payload.new.state_json) {
-              pullLatestRoom();
+          let changed = false;
+          let nameChanged = false;
+          orderRows.forEach((o) => {
+            if (!o.role || !o.payload) return;
+            if (state.submitted[o.role] !== !!o.payload.submitted) {
+              state.submitted[o.role] = !!o.payload.submitted;
+              changed = true;
             }
-          })
-          .on('postgres_changes', {
-            event: '*',
-            schema: 'public',
-            table: 'orders',
-            filter: `room_code=eq.${roomCode}`
-          }, (payload) => {
-            if (isPlayer || !payload.new) return;
-            const o = payload.new;
-            if (o.round !== state.round || !o.role || !o.payload) return;
-            state.submitted[o.role] = !!o.payload.submitted;
-            state.cash[o.role] = o.payload.cash;
-            state.portfolios[o.role] = o.payload.portfolio;
+            if (typeof o.payload.cash === 'number' && state.cash[o.role] !== o.payload.cash) {
+              state.cash[o.role] = o.payload.cash;
+              changed = true;
+            }
+            if (o.payload.portfolio) {
+              state.portfolios[o.role] = o.payload.portfolio;
+              changed = true;
+            }
             const pl = getPlayer(o.role);
-            let nameChanged = false;
             if (pl) {
-              pl.coins = o.payload.coins;
+              if (typeof o.payload.coins === 'number' && pl.coins !== o.payload.coins) {
+                pl.coins = o.payload.coins;
+                changed = true;
+              }
               if (o.payload.name && pl.name !== o.payload.name) {
                 pl.name = o.payload.name;
+                changed = true;
                 nameChanged = true;
               }
             }
-            if (nameChanged) {
-              // 플레이어가 변경한 이름을 game_rooms에도 저장해 관리자 새로고침 시 유지
-              pushToRoom();
-            }
+          });
+          if (nameChanged) {
+            pushToRoom();
+          }
+          if (changed) {
             render();
-          })
-          .subscribe();
+          }
+        };
 
+        // 최초 1회 방 상태 불러오기
+        await pullLatestRoom();
+        await pullLatestOrdersForAdmin();
         // 2) 휴대폰 절전/웹소켓 끊김 대비 2초 자동 동기화(폴링)
         setInterval(() => {
           if (isPlayer) {
             pullLatestRoom();
+          } else {
+            pullLatestOrdersForAdmin();
           }
         }, 2000);
 
