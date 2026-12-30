@@ -111,7 +111,6 @@
       rumors: [],
       revealedCells: {},
       publicRevealedCells: [],
-      submitted: {},
       adminShowRules: false,
       lockedRole: null,
       timerDuration: 90,
@@ -123,13 +122,13 @@
       joinLocked: false, // 입장 마감 여부
       nameEpoch: 0,      // 전체 초기화 때 바뀜 → 각 휴대폰에 저장된 이름도 무효화
       finished: false,
-      ruleHits: [],       // 라운드별 규칙 적중 여부 (연습게임 정답 공개용)
+      ruleHits: [],       // 라운드별 규칙 적중 여부 (정답 공개용)
       timerPaused: false, // 라운드 도중 일시정지된 상태 (아직 시작 전과 구분)
       updatedAt: 0
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v8';
+    const APP_VERSION = 'v9';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -288,7 +287,6 @@
         rumorVer: state.rumorVer,
         seq: window._mySeq,
         name: me.name,
-        submitted: !!state.submitted[role],
         cash: state.cash[role],
         portfolio: state.portfolios[role],
         coins: me.coins,
@@ -305,7 +303,6 @@
       if (typeof o.coins === 'number') pl.coins = o.coins;
       if (Array.isArray(o.revealed) && o.rumorVer === state.rumorVer) state.revealedCells[role] = o.revealed.slice();
       if (o.name) pl.name = o.name;
-      state.submitted[role] = !!o.submitted;
     }
 
     function myOrderKey() { return `goodie_order_${ROOM_CODE}_${state.lockedRole}`; }
@@ -333,7 +330,7 @@
       if (window._inactive) return false;
       if (!data || !data.gameId || !Array.isArray(data.rumors) || data.rumors.length === 0) return false;
       if (!(data.updatedAt > state.updatedAt)) return false;
-      const prev = { gameId: state.gameId, round: state.round, started: state.updatedAt > 0 };
+      const prev = { gameId: state.gameId, round: state.round, started: state.updatedAt > 0, pub: (state.publicRevealedCells || []).length };
       const sameGame = data.gameId === state.gameId;
       const sameRound = sameGame && data.round === state.round && !data.finished;
 
@@ -353,7 +350,7 @@
           closeResultModal();
           showToast(`🎮 새 게임(${state.mode === 'PRACTICE' ? '연습 3R' : '본게임 20R'})이 준비되었습니다!`, 'emerald');
         } else if (prev.started && data.round !== prev.round) {
-          const opened = (state.publicRevealedCells || []).length;
+          const opened = (state.publicRevealedCells || []).length - prev.pub;
           showToast(opened ? `📢 ${prev.round}R 마감! ${state.round}R은 공통 빈칸 ${opened}개가 공개됩니다.` : `🔔 ${prev.round}R 마감! 곧 ${state.round}R이 시작됩니다.`, 'emerald');
         }
       } else {
@@ -398,7 +395,6 @@
         state.myRoundTrades[role][s.id] = { buy: 0, sell: 0 };
       });
       state.revealedCells[role] = [];
-      state.submitted[role] = false;
       delete window._orderSeq[role];
     }
 
@@ -551,7 +547,6 @@
         rumors: state.rumors,
         revealedCells: state.revealedCells,
         publicRevealedCells: state.publicRevealedCells,
-        submitted: state.submitted,
         timerDuration: state.timerDuration,
         timerEndAt: state.timerEndAt,
         timerRemaining: state.timerRemaining,
@@ -606,7 +601,7 @@
       const el = document.getElementById('app-toast');
       if (!el) return;
       const cls = color === 'crimson' ? 'border-crimson text-rose-200' : color === 'emerald' ? 'border-emerald text-emerald-200' : 'border-gold text-amber-100';
-      el.innerHTML = `<div class="px-4 py-2 rounded-xl bg-zinc-900/95 border ${cls} shadow-2xl text-xs font-bold whitespace-nowrap">${msg}</div>`;
+      el.innerHTML = `<div class="px-4 py-2 rounded-xl bg-zinc-900/95 border ${cls} shadow-2xl text-xs font-bold text-center" style="width:max-content;max-width:90vw">${msg}</div>`;
       el.classList.remove('opacity-0', '-translate-y-2');
       clearTimeout(window._t);
       window._t = setTimeout(() => el.classList.add('opacity-0', '-translate-y-2'), 2400);
@@ -744,7 +739,6 @@
       state.portfolios = {};
       state.revealedCells = {};
       state.publicRevealedCells = [];
-      state.submitted = {};
       state.myRoundTrades = {};
       state.players.forEach(p => {
         state.cash[p.id] = 100000;
@@ -755,9 +749,8 @@
           state.myRoundTrades[p.id][s.id] = { buy: 0, sell: 0 };
         });
         state.revealedCells[p.id] = [];
-        state.submitted[p.id] = false;
       });
-      state.rumors = generateRandomRumors(state.maxRounds);
+      state.rumors = generateRandomRumors(1);   // 규칙표 하나를 마지막 라운드까지 그대로 사용
       state.timerEndAt = null;
       state.timerPaused = false;
       state.timerRemaining = state.timerDuration;
@@ -824,13 +817,14 @@
 
     function rerollCurrentRumor() {
       if (adminNotReady() || state.finished || window._settling) return;
+      if (inProgress()) { showToast('게임 중에는 규칙표를 바꿀 수 없습니다. 게임 리셋을 이용해 주세요.', 'crimson'); return; }
       state.rumorVer += 1;
       const next = generateRandomRumors(1)[0];
-      state.rumors[state.round - 1] = next;
+      state.rumors[0] = next;
       state.revealedCells = {};
       state.publicRevealedCells = [];
       state.players.forEach(p => { state.revealedCells[p.id] = []; });
-      showToast(`${state.round}R 규칙표가 새로 생성되었습니다.`, 'gold');
+      showToast(`규칙표가 새로 생성되었습니다.`, 'gold');
       pushState();
       render();
     }
@@ -952,7 +946,7 @@
         showToast('굳이코인이 부족합니다!', 'crimson');
         return;
       }
-      const roundRules = state.rumors[state.round - 1] || [];
+      const roundRules = state.rumors[0] || [];
       const mine = state.revealedCells[me.id] || [];
       const pub = state.publicRevealedCells || [];
       const hiddenKeys = [];
@@ -987,7 +981,7 @@
         showToast('굳이코인이 부족합니다!', 'crimson');
         return;
       }
-      const rule = (state.rumors[state.round - 1] || [])[rIdx];
+      const rule = (state.rumors[0] || [])[rIdx];
       if (!rule) return;
       const token = rule.tokens[tIdx];
       if (!token || !token.mask) return;
@@ -999,7 +993,8 @@
     }
 
     function revealPublicCells(count) {
-      const roundRules = state.rumors[state.round - 1] || [];
+      const roundRules = state.rumors[0] || [];
+      // 코인으로 이미 본 사람이 있는 칸도 후보에 포함 (다른 사람은 모르므로 순전히 운)
       const pub = state.publicRevealedCells || [];
       const hidden = [];
       roundRules.forEach((rule, rIdx) => {
@@ -1016,15 +1011,6 @@
       }
       state.publicRevealedCells = pub;
       return opened;
-    }
-
-    function confirmOrder() {
-      if (playBlocked()) return;
-      const me = getPlayer(state.viewerId);
-      state.submitted[me.id] = true;
-      showToast(`${esc(me.name)}님의 ${state.round}R 주문이 확정되었습니다.`, 'emerald');
-      pushState();
-      render();
     }
 
     async function settleRound() {
@@ -1047,7 +1033,7 @@
     }
 
     function doSettleRound() {
-      const roundRules = state.rumors[state.round - 1] || [];
+      const roundRules = state.rumors[0] || [];
       const oldPrices = { ...state.prices };
       // 직전 라운드 가격 (정산 도중 history가 바뀌므로 먼저 떠 둠)
       const beforePrices = {};
@@ -1116,18 +1102,15 @@
         state.timerEndAt = null;
         state.timerPaused = false;
         state.timerRemaining = state.timerDuration;
-        state.revealedCells = {};
-        state.publicRevealedCells = [];
+        // 규칙표가 같으므로 코인으로 연 칸과 공통 공개 칸은 다음 라운드에도 유지
         STOCKS.forEach(s => { state.roundVolume[s.id] = 0; });
         state.players.forEach(p => {
-          state.revealedCells[p.id] = [];
-          state.submitted[p.id] = false;
           state.myRoundTrades[p.id] = {};
           STOCKS.forEach(s => { state.myRoundTrades[p.id][s.id] = { buy: 0, sell: 0 }; });
         });
-        if (state.round === 5 || state.round === 10 || state.round === 15) {
+        if (state.round % 5 === 0) {
           const opened = revealPublicCells(2);
-          showToast(`📢 ${state.round}R 공개! 공통 빈칸 ${opened}개가 열렸습니다.`, 'emerald');
+          showToast(`📢 ${state.round}R 공개! 공통 빈칸 ${opened}개가 새로 열렸습니다.`, 'emerald');
         }
         pushState();
         render();
@@ -1208,8 +1191,8 @@
       el.style.display = 'flex';
     }
 
-    // 연습게임이 끝나면 플레이어에게 전 라운드 정답 규칙표 공개 (본게임은 공개하지 않음)
-    function showAnswers() { return state.finished && state.mode === 'PRACTICE'; }
+    // 게임이 모두 끝나면 플레이어에게 이번 게임의 정답 규칙표 공개
+    function showAnswers() { return state.finished; }
 
     function goAnswers() {
       closeResultModal();
@@ -1218,33 +1201,26 @@
     }
 
     function renderAnswers() {
-      const rounds = state.rumors.slice(0, state.round).map((rules, i) => `
-        <div class="space-y-1.5">
-          <div class="text-xs font-black text-gold pt-1">${i + 1}라운드</div>
-          ${rules.map(rule => {
-            const hit = ((state.ruleHits || [])[i] || {})[rule.stockId];
-            const hist = state.history[rule.stockId] || [];
-            const from = hist[i], to = hist[i + 1];
-            return `
-              <div class="px-2.5 py-2 rounded-xl bg-zinc-950/90 border ${hit ? 'border-emerald' : 'border-zinc-800'} text-xs leading-relaxed">
-                <div>
-                  <span class="font-black text-purple-300 mr-1">${rule.icon} ${rule.name}:</span>
-                  ${rule.tokens.map(t => t.mask ? `<span class="text-gold font-bold">${t.text}</span>` : `<span class="text-zinc-200">${t.text}</span>`).join(' ')}
-                </div>
-                <div class="mt-1 flex items-center justify-between gap-2 text-[11px] font-bold">
-                  <span class="${hit ? 'text-emerald' : 'text-zinc-500'}">${hit ? '✅ 조건 맞음' : '➖ 조건 안 맞음'}</span>
-                  <span class="text-zinc-300 tabular-nums">${from && to ? `${from.toLocaleString()} → ${to.toLocaleString()}원` : ''}</span>
-                </div>
-              </div>`;
-          }).join('')}
-        </div>`).join('');
+      const rows = (state.rumors[0] || []).map(rule => {
+        const hitRounds = (state.ruleHits || []).map((h, i) => (h && h[rule.stockId] ? i + 1 : 0)).filter(Boolean);
+        const hist = state.history[rule.stockId] || [];
+        return `
+          <div class="px-2.5 py-2 rounded-xl bg-zinc-950/90 border ${hitRounds.length ? 'border-emerald' : 'border-zinc-800'} text-xs leading-relaxed">
+            <div>
+              <span class="font-black text-purple-300 mr-1">${rule.icon} ${rule.name}:</span>
+              ${rule.tokens.map(t => t.mask ? `<span class="text-gold font-bold">${t.text}</span>` : `<span class="text-zinc-200">${t.text}</span>`).join(' ')}
+            </div>
+            <div class="mt-1 text-[11px] font-bold ${hitRounds.length ? 'text-emerald' : 'text-zinc-500'}">${hitRounds.length ? `✅ 적용된 라운드: ${hitRounds.join(', ')}R` : '➖ 한 번도 적용되지 않음'}</div>
+            <div class="text-[11px] font-bold text-zinc-300 tabular-nums">주가 ${(hist[0] || 0).toLocaleString()} → ${(hist[hist.length - 1] || 0).toLocaleString()}원</div>
+          </div>`;
+      }).join('');
       return `
         <div id="answer-sheet" class="p-3 rounded-2xl bg-purple-950/30 border border-gold/60 space-y-2">
           <div>
-            <div class="text-sm font-black text-white">📜 연습게임 정답 규칙표</div>
-            <div class="text-[11px] text-purple-300/80">노란 글자가 가려져 있던 칸입니다. 조건이 맞은 기업만 주가가 움직였습니다.</div>
+            <div class="text-sm font-black text-white">📜 정답 규칙표</div>
+            <div class="text-[11px] text-purple-300/80">노란 글자가 가려져 있던 칸입니다. 조건이 맞은 라운드에만 주가가 움직였습니다.</div>
           </div>
-          ${rounds}
+          ${rows}
         </div>`;
     }
 
@@ -1282,7 +1258,7 @@
         }
       }
 
-      const roundRules = state.rumors[state.round - 1] || [];
+      const roundRules = state.rumors[0] || [];
 
       if (state.viewerId === 'ADMIN') {
         const ranked = activePlayers().map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
@@ -1324,9 +1300,9 @@
 
           <div class="p-3 rounded-2xl bg-card border border-purple-500/40 space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <div class="text-xs font-black text-purple-200">📜 ${state.round}R 기업별 정답 규칙표</div>
+              <div class="text-xs font-black text-purple-200">📜 이번 게임 정답 규칙표</div>
               <div class="flex items-center gap-1.5">
-                <button onclick="rerollCurrentRumor()" class="px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-600 text-[10px] font-bold text-zinc-200">🔄 규칙 새로고침</button>
+                <button onclick="rerollCurrentRumor()" style="${inProgress() || state.finished ? 'display:none' : ''}" class="px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-600 text-[10px] font-bold text-zinc-200">🔄 규칙 새로고침</button>
                 <button onclick="toggleAdminShowRules()" class="px-2.5 py-1 rounded-lg bg-purple-600 text-[10px] font-black text-white">
                   ${state.adminShowRules ? '🙈 숨기기' : '👁️ 정답 잠깐 보기'}
                 </button>
@@ -1350,7 +1326,7 @@
 
           <div class="p-3 rounded-2xl bg-card border border-zinc-800 space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <div class="text-xs font-black text-white">👥 참가자 ${ranked.length}/7명 자산 및 주문 현황</div>
+              <div class="text-xs font-black text-white">👥 참가자 ${ranked.length}/7명 자산 현황</div>
               ${isAdmin() ? `<div class="flex items-center gap-1.5 shrink-0">
                 <button onclick="copyInvite()" class="px-2.5 py-1 rounded-lg bg-gold text-obsidian text-[10px] font-black">🔗 초대 링크 복사</button>
                 <button onclick="toggleJoinLock()" class="px-2.5 py-1 rounded-lg border text-[10px] font-black ${state.joinLocked ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-emerald/20 border-emerald text-emerald'}">${state.joinLocked ? '🔒 입장 마감됨' : '🔓 입장 받는 중'}</button>
@@ -1364,9 +1340,6 @@
                     <span class="font-black text-zinc-500 w-5">${i + 1}</span>
                     <span class="text-base">${r.p.avatar}</span>
                     <span class="font-bold text-white">${esc(r.p.name)}</span>
-                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${state.submitted[r.p.id] ? 'bg-emerald/20 text-emerald' : 'bg-zinc-800 text-zinc-400'}">
-                      ${state.submitted[r.p.id] ? '✅ 확정' : '⏳ 대기'}
-                    </span>
                   </div>
                   <div class="text-right ml-auto">
                     <div class="font-black text-emerald">${r.total.toLocaleString()}원</div>
@@ -1468,7 +1441,7 @@
         <div class="p-3 rounded-2xl bg-purple-950/30 border border-purple-500/40 space-y-2">
           <div class="flex items-center justify-between gap-2">
             <div>
-              <div class="text-xs font-black text-purple-200">🔮 ${state.round}R 기업별 주가 변동 규칙표</div>
+              <div class="text-xs font-black text-purple-200">🔮 기업별 주가 변동 규칙표 <span class="text-[10px] font-bold text-purple-300/80">(마지막 라운드까지 동일)</span></div>
               <div class="text-[10px] text-purple-300/80">원하는 보라색 □ 칸을 클릭하면 코인 1개로 공개됩니다.</div>
             </div>
             <button onclick="revealRandomCell()" class="px-2.5 py-1.5 rounded-xl bg-purple-600 text-white text-[10px] font-black shrink-0">🔓 빈칸 1개 공개 (🪙1)</button>
@@ -1530,13 +1503,6 @@
               </div>
             `;
           }).join('')}
-        </div>
-
-        <!-- 주문 확정 버튼 -->
-        <div class="pt-1 pb-4">
-          <button onclick="confirmOrder()" class="w-full py-3.5 rounded-2xl font-black text-sm shadow-lg transition active:scale-[0.99] ${state.submitted[me.id] ? 'bg-emerald/20 border border-emerald text-emerald' : 'bg-gold text-obsidian'}">
-            ${state.submitted[me.id] ? `✅ ${state.round}R 주문 확정 완료 (수정 가능)` : `📩 ${state.round}R 내 주문 확정`}
-          </button>
         </div>
         `}
       `;
@@ -1600,7 +1566,7 @@
         if (!isPlayer() && !window._settling && !state.finished && state.timerEndAt
             && serverNow() > state.timerEndAt + 1500 && Date.now() > (window._nextAutoSettle || 0)) {
           window._nextAutoSettle = Date.now() + 3000;
-          showToast(`⏰ ${state.round}R 타이머 종료! 미확정 주문을 포함해 자동 마감합니다.`, 'gold');
+          showToast(`⏰ ${state.round}R 타이머 종료! 자동으로 마감합니다.`, 'gold');
           settleRound();
         }
       }, 250);
