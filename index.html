@@ -52,7 +52,7 @@
   <header class="w-full max-w-xl sticky top-0 z-40 bg-obsidian/95 backdrop-blur border-b border-zinc-800/80 px-3 py-2.5 space-y-2">
     <div class="flex items-center justify-between gap-2">
       <div>
-        <div class="text-[10px] font-bold tracking-wider text-gold">GOODIETRIP STOCK EXCHANGE</div>
+        <div class="text-[10px] font-bold tracking-wider text-gold">GOODIETRIP STOCK EXCHANGE <span id="app-version" class="text-zinc-500"></span></div>
         <h1 class="text-base font-black text-white">📈 굳이 거래소 <span id="header-mode-badge" class="ml-1 px-2 py-0.5 rounded bg-emerald/20 text-emerald text-[10px] font-bold">연습 1R</span></h1>
       </div>
       <div class="flex items-center gap-1.5">
@@ -121,10 +121,26 @@
       rumorVer: 0,       // 규칙표를 새로 뽑을 때마다 증가
       nameEpoch: 0,      // 전체 초기화 때 바뀜 → 각 휴대폰에 저장된 이름도 무효화
       finished: false,
+      timerPaused: false, // 라운드 도중 일시정지된 상태 (아직 시작 전과 구분)
       updatedAt: 0
     };
 
-    const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim();
+    // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
+    const APP_VERSION = 'v5';
+    // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
+    const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
+
+    // 휴대폰에 저장된 예전 화면(캐시)이 떠 있으면 새 버전으로 자동 교체
+    async function checkNewVersion() {
+      try {
+        const html = await (await fetch(`${location.pathname}?_=${Date.now()}`, { cache: 'no-store' })).text();
+        const m = html.match(/const APP_VERSION = '([^']+)'/);
+        const url = new URL(location.href);
+        if (!m || m[1] === APP_VERSION || url.searchParams.get('v') === m[1]) return;
+        url.searchParams.set('v', m[1]);
+        location.replace(url);
+      } catch (e) {}
+    }
 
     window._syncPush = () => {};
     window._beforeSettle = null;   // 마감 직전 최신 주문을 DB에서 받아오는 함수 (클라우드 연결 시 설정)
@@ -161,6 +177,7 @@
     }
 
     function saveMyNameLocal(role, name) {
+      window._myName = { role, name, epoch: state.nameEpoch || 0 };   // 저장이 막힌 브라우저 대비
       try {
         if (role && /^p[1-7]$/.test(role) && name) {
           localStorage.setItem(getMyNameKey(role), name);
@@ -170,6 +187,8 @@
     }
 
     function loadMyNameLocal(role) {
+      const mem = window._myName;
+      if (mem && mem.role === role && mem.epoch === (state.nameEpoch || 0)) return mem.name;
       try {
         if (role && /^p[1-7]$/.test(role)) {
           // 저장 이후 관리자가 전체 초기화를 했다면 옛 이름은 사용하지 않음
@@ -289,10 +308,10 @@
         reconcileMyName(roomName);
         if (prev.started && !sameGame) {
           closeResultModal();
-          showToast(`🎮 새 게임(${state.mode === 'PRACTICE' ? '연습 1R' : '본게임 20R'})이 시작되었습니다!`, 'emerald');
+          showToast(`🎮 새 게임(${state.mode === 'PRACTICE' ? '연습 1R' : '본게임 20R'})이 준비되었습니다!`, 'emerald');
         } else if (prev.started && data.round !== prev.round) {
           const opened = (state.publicRevealedCells || []).length;
-          showToast(opened ? `📢 ${state.round}R 시작! 공통 빈칸 ${opened}개가 열렸습니다.` : `🔔 ${prev.round}R 마감! ${state.round}R이 시작되었습니다.`, 'emerald');
+          showToast(opened ? `📢 ${prev.round}R 마감! ${state.round}R은 공통 빈칸 ${opened}개가 공개됩니다.` : `🔔 ${prev.round}R 마감! 곧 ${state.round}R이 시작됩니다.`, 'emerald');
         }
       } else {
         applyRemoteState(data);
@@ -357,6 +376,7 @@
         rumorVer: state.rumorVer,
         nameEpoch: state.nameEpoch,
         finished: state.finished,
+        timerPaused: state.timerPaused,
         updatedAt: state.updatedAt
       };
     }
@@ -547,6 +567,7 @@
       });
       state.rumors = generateRandomRumors(state.maxRounds);
       state.timerEndAt = null;
+      state.timerPaused = false;
       state.timerRemaining = state.timerDuration;
       window._orderSeq = {};
       closeResultModal();
@@ -621,8 +642,13 @@
       }, 50);
     }
 
-    function saveMyName() {
-      const inp = document.getElementById('rename-input');
+    // 처음 접속했거나 관리자가 전체 초기화한 뒤에는 이름부터 입력
+    function needsFirstName() {
+      return isPlayer() && !loadMyNameLocal(state.lockedRole);
+    }
+
+    function saveMyName(inputId = 'rename-input') {
+      const inp = document.getElementById(inputId);
       if (!inp) return;
       const next = inp.value.trim();
       if (!next) {
@@ -633,14 +659,19 @@
       me.name = next.slice(0, 12);
       saveMyNameLocal(me.id, me.name);
       closeResultModal();
-      showToast(`이름이 "${esc(me.name)}"(으)로 변경되었습니다.`, 'emerald');
+      showToast(`${inputId === 'first-name-input' ? `${esc(me.name)}님, 환영합니다!` : `이름이 "${esc(me.name)}"(으)로 변경되었습니다.`}`, 'emerald');
       pushState();
       render();
     }
 
     // 게임 종료 후, 또는 타이머가 끝나 마감 처리 중일 때는 거래·공개 차단
     function playBlocked() {
+      if (needsFirstName()) { showToast('이름을 먼저 입력해 주세요.', 'crimson'); return true; }
       if (state.finished) { showToast('게임이 종료되었습니다.', 'crimson'); return true; }
+      if (!state.timerEndAt) {
+        showToast(state.timerPaused ? '⏸ 일시정지 중입니다.' : '⏳ 관리자가 타이머를 시작하면 거래할 수 있습니다.', 'crimson');
+        return true;
+      }
       if (window._settling || (state.timerEndAt && getRemainingSec() === 0)) {
         showToast('⏰ 장 마감 처리 중입니다.', 'crimson');
         return true;
@@ -831,6 +862,7 @@
 
       if (state.round >= state.maxRounds) {
         state.timerEndAt = null;
+        state.timerPaused = false;
         state.timerRemaining = 0;
         state.finished = true;
         pushState();
@@ -839,6 +871,7 @@
       } else {
         state.round += 1;
         state.timerEndAt = null;
+        state.timerPaused = false;
         state.timerRemaining = state.timerDuration;
         state.revealedCells = {};
         state.publicRevealedCells = [];
@@ -1057,7 +1090,26 @@
           <div class="py-12 px-4 text-center rounded-2xl bg-card border border-gold/40 space-y-2">
             <div class="text-3xl">⏳</div>
             <div class="text-sm font-black text-white">${window._ready ? '관리자가 게임을 열기를 기다리는 중입니다' : '게임 상태를 불러오는 중입니다'}</div>
-            <div class="text-[11px] text-zinc-400">연결되면 자동으로 화면이 바뀝니다.</div>
+            <div class="text-[11px] text-zinc-400">연결되면 자동으로 화면이 바뀝니다.<br>계속 이 화면이면 관리자 화면(?role=admin)을 새로고침해 주세요. (${APP_VERSION})</div>
+          </div>`;
+        return;
+      }
+
+      if (needsFirstName()) {
+        if (document.getElementById('first-name-input')) return;   // 입력 중인 글자가 지워지지 않도록 유지
+        const mine = getPlayer(state.lockedRole);
+        const known = /^멤버 [1-7]$/.test(mine.name) ? '' : mine.name;
+        document.getElementById('app-main').innerHTML = `
+          <div class="mt-6 p-5 text-center rounded-2xl bg-card border border-gold/60 space-y-4">
+            <div class="text-5xl">${mine.avatar}</div>
+            <div>
+              <div class="text-lg font-black text-white">이름을 입력해 주세요</div>
+              <div class="text-xs text-zinc-400 mt-1">게임에서 다른 참가자에게 보이는 이름입니다.</div>
+            </div>
+            <input id="first-name-input" type="text" maxlength="12" value="${esc(known)}" placeholder="이름 (최대 12자)" autocomplete="off"
+              onkeydown="if(event.key==='Enter' && !event.isComposing) saveMyName('first-name-input')"
+              class="w-full px-3 py-3 rounded-xl bg-zinc-950 border border-zinc-700 focus:border-gold text-base text-center font-bold text-white outline-none" />
+            <button onclick="saveMyName('first-name-input')" class="w-full py-3.5 rounded-2xl bg-gold text-obsidian font-black text-sm">입장하기</button>
           </div>`;
         return;
       }
@@ -1092,6 +1144,14 @@
           </div>
         </div>
 
+        ${!state.timerEndAt && !state.finished ? `
+        <!-- 타이머가 멈춰 있는 동안에는 규칙표·매매 화면을 숨김 -->
+        <div class="py-14 px-4 text-center rounded-2xl border space-y-2 ${state.timerPaused ? 'bg-rose-500/10 border-rose-500' : 'bg-card border-gold/40'}">
+          <div class="text-4xl">${state.timerPaused ? '⏸️' : '⏳'}</div>
+          <div class="text-lg font-black text-white">${state.timerPaused ? '일시정지' : `${state.round}R 시작 대기 중`}</div>
+          <div class="text-xs text-zinc-400">${state.timerPaused ? `남은 시간 ${formatTime(getRemainingSec())} · 관리자가 다시 시작하면 이어집니다.` : '관리자가 타이머를 시작하면 규칙표와 매매 화면이 열립니다.'}</div>
+        </div>
+        ` : `
         <!-- 보라색 기업별 주가 변동 규칙표 -->
         <div class="p-3 rounded-2xl bg-purple-950/30 border border-purple-500/40 space-y-2">
           <div class="flex items-center justify-between gap-2">
@@ -1166,6 +1226,7 @@
             ${state.submitted[me.id] ? `✅ ${state.round}R 주문 확정 완료 (수정 가능)` : `📩 ${state.round}R 내 주문 확정`}
           </button>
         </div>
+        `}
       `;
     }
 
@@ -1186,6 +1247,7 @@
       if (adminNotReady() || state.finished || window._settling) return;
       state.timerDuration = sec;
       state.timerEndAt = null;
+      state.timerPaused = false;
       state.timerRemaining = sec;
       pushState();
       render();
@@ -1196,10 +1258,12 @@
       if (state.timerEndAt) {
         state.timerRemaining = getRemainingSec();
         state.timerEndAt = null;
+        state.timerPaused = true;
       } else {
         const rem = getRemainingSec() > 0 ? getRemainingSec() : (state.timerDuration || 90);
         state.timerEndAt = Date.now() + rem * 1000;
         state.timerRemaining = rem;
+        state.timerPaused = false;
       }
       pushState();
       render();
@@ -1240,10 +1304,13 @@
         state.lockedRole = roleParam;
         state.viewerId = roleParam;
       }
+      document.getElementById('app-version').textContent = APP_VERSION;
       startTimerLoop();
       // 초기 렌더링은 silent=true로 수행해 기존 방 상태를 덮어쓰지 않도록 보호
       startNewGame('PRACTICE', true);
       initLocalTabSync();
+      checkNewVersion();
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNewVersion(); });
       if (!state.lockedRole) markReady();
       // 서버 연결이 끝내 안 되면 같은 브라우저 탭 연동만으로 동작
       setTimeout(() => { if (!window._isCloudReady) markReady(); }, 10000);
