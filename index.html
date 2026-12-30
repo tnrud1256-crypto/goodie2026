@@ -117,6 +117,7 @@
       timerEndAt: null,
       timerRemaining: 90,
       gameId: null,      // 새 게임마다 바뀌는 번호 (지난 게임 주문이 섞이는 것을 방지)
+      rumorPlayers: 0,   // 규칙표를 만들 때 기준으로 삼은 참가 인원
       rumorVer: 0,       // 규칙표를 새로 뽑을 때마다 증가
       seats: {},         // 입장한 사람 { p1: { id }, ... } (관리자가 DB의 자리 목록을 보고 관리)
       joinLocked: false, // 입장 마감 여부
@@ -128,7 +129,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v9';
+    const APP_VERSION = 'v11';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -552,6 +553,7 @@
         timerRemaining: state.timerRemaining,
         gameId: state.gameId,
         rumorVer: state.rumorVer,
+        rumorPlayers: state.rumorPlayers,
         nameEpoch: state.nameEpoch,
         seats: state.seats,
         joinLocked: state.joinLocked,
@@ -620,95 +622,142 @@
       return total;
     }
 
-    function pickEffect() {
-      const opts = [
-        { text: '+200원', type: 'FLAT', val: 200 },
-        { text: '+1000원', type: 'FLAT', val: 1000 },
-        { text: '+1500원', type: 'FLAT', val: 1500 },
-        { text: '+3000원', type: 'FLAT', val: 3000 },
-        { text: '+15000원', type: 'FLAT', val: 15000 },
-        { text: '-500원', type: 'FLAT', val: -500 },
-        { text: '-1500원', type: 'FLAT', val: -1500 },
-        { text: '+10%', type: 'PCT', val: 10 },
-        { text: '+20%', type: 'PCT', val: 20 },
-        { text: '-10%', type: 'PCT', val: -10 },
-        { text: '-15%', type: 'PCT', val: -15 }
-      ];
-      return opts[Math.floor(Math.random() * opts.length)];
+    // ===== 주가 변동 폭 설정 (같은 규칙이 20라운드 반복되므로 효과가 계속 쌓임) =====
+    const MAX_MOVE = 1500;    // 한 라운드에 움직일 수 있는 최대 금액 (±원)
+    const MIN_PRICE = 3000;   // 주가 하한
+    const MAX_PRICE = 30000;  // 주가 상한
+
+    function pick(list) { return list[Math.floor(Math.random() * list.length)]; }
+
+    function won(v) { return { text: `${v > 0 ? '+' : ''}${v}원`, type: 'FLAT', val: v }; }
+    function pct(v) { return { text: `${v > 0 ? '+' : ''}${v}%`, type: 'PCT', val: v }; }
+
+    // [조건이 맞을 때, 그렇지 않을 때] 효과 한 쌍. 가끔 방향이 뒤집혀 나옴
+    function pickEffectPair() {
+      const pair = pick([
+        [won(1500), won(-1500)], [won(1400), won(-700)], [won(1000), won(-1000)], [won(1200), won(-500)],
+        [won(800), won(-400)], [won(500), won(-1000)], [pct(10), pct(-10)], [pct(10), pct(-5)], [pct(5), pct(-10)],
+        [pct(10), won(-700)], [won(1000), pct(-10)]
+      ]);
+      return Math.random() < 0.35 ? [pair[1], pair[0]] : pair;
     }
 
-    function generateRandomRumors(count) {
-      const list = [];
-      for (let r = 0; r < count; r++) {
-        const rules = STOCKS.map(s => {
-          const others = STOCKS.filter(x => x.id !== s.id);
-          const other = others[Math.floor(Math.random() * others.length)];
-          const eff = pickEffect();
-          const patternType = Math.floor(Math.random() * 5);
-          let tokens = [];
-          let meta = { type: patternType, otherId: other.id, eff };
-
-          if (patternType === 0) {
-            const cmp = Math.random() > 0.5 ? '많을' : '적을';
-            meta.cmp = cmp;
-            tokens = [
-              { text: `${other.name}의`, mask: true },
-              { text: '거래량이', mask: true },
-              { text: `${s.name}보다`, mask: false },
-              { text: cmp, mask: true },
-              { text: '경우,', mask: false },
-              { text: eff.text, mask: true }
-            ];
-          } else if (patternType === 1) {
-            const dir = Math.random() > 0.5 ? '많은' : '적은';
-            meta.dir = dir;
-            tokens = [
-              { text: '보유자가', mask: true },
-              { text: '가장', mask: true },
-              { text: dir, mask: true },
-              { text: '기업일', mask: false },
-              { text: '경우,', mask: false },
-              { text: eff.text, mask: true }
-            ];
-          } else if (patternType === 2) {
-            const parity = Math.random() > 0.5 ? '짝수' : '홀수';
-            meta.parity = parity;
-            tokens = [
-              { text: '라운드', mask: true },
-              { text: '숫자가', mask: false },
-              { text: `${parity}일`, mask: true },
-              { text: '경우,', mask: false },
-              { text: eff.text, mask: true }
-            ];
-          } else if (patternType === 3) {
-            const rank = Math.random() > 0.5 ? '높은' : '낮은';
-            meta.rank = rank;
-            tokens = [
-              { text: '현재', mask: false },
-              { text: '가격이', mask: true },
-              { text: '가장', mask: true },
-              { text: rank, mask: true },
-              { text: '기업일', mask: false },
-              { text: '경우,', mask: false },
-              { text: eff.text, mask: true }
-            ];
-          } else {
-            const move = Math.random() > 0.5 ? '상승' : '하락';
-            meta.move = move;
-            tokens = [
-              { text: `${other.name}의`, mask: true },
-              { text: '가격이', mask: true },
-              { text: `${move}할`, mask: true },
-              { text: '경우,', mask: false },
-              { text: eff.text, mask: true }
-            ];
-          }
-
-          return { stockId: s.id, name: s.name, icon: s.icon, tokens, meta };
-        });
-        list.push(rules);
+    // ===== 규칙 종류 =====
+    // make: 규칙 만들기(문장 조각 + 계산에 쓸 값) / test: 조건이 맞는지 (m=값, id=이 기업, d=이번 라운드 시장 데이터)
+    // 문장 조각에서 M(...)은 보라색 빈칸으로 가려지는 부분
+    const T = text => ({ text, mask: false });
+    const M = text => ({ text, mask: true });
+    const RULE_KINDS = {
+      // --- 플레이어들의 거래가 영향을 주는 규칙 ---
+      holdDelta: {
+        social: true,
+        make: (self, other) => {
+          const t = Math.random() < 0.7 ? self : other;
+          const v = pick([100, 200, 300]) * pick([1, -1, -1]);
+          return { m: { target: t.id, per: v }, own: true, tokens: [M(`${t.name}의`), M('보유 총량이'), T('늘어난 만큼 1주당'), M(won(v).text + ','), T('줄어든 만큼 1주당'), M(won(-v).text)] };
+        },
+        move: (m, id, d) => d.net[m.target] * m.per
+      },
+      holdRange: {
+        social: true,
+        make: (self, other, n) => {
+          const t = Math.random() < 0.6 ? self : other;
+          const lo = Math.max(1, Math.round(n * pick([0.5, 1, 1.5]))), hi = lo + Math.max(2, Math.round(n * pick([1, 1.5, 2])));
+          return { m: { target: t.id, lo, hi }, tokens: [M(`${t.name}의`), T('보유 총량이'), M(`${lo}주`), T('이상'), M(`${hi}주`), T('이하이면')] };
+        },
+        test: (m, id, d) => d.hold[m.target] >= m.lo && d.hold[m.target] <= m.hi
+      },
+      buyCompare: {
+        social: true,
+        make: (self, other) => {
+          const w = pick(['매수량', '매도량']);
+          return { m: { other: other.id, w }, tokens: [T(`${self.name}의`), M(`${w}이`), M(`${other.name}보다`), T('많으면')] };
+        },
+        test: (m, id, d) => m.w === '매수량' ? d.buy[id] > d.buy[m.other] : d.sell[id] > d.sell[m.other]
+      },
+      buyVsSell: {
+        social: true,
+        make: (self, other) => {
+          const t = Math.random() < 0.5 ? self : other, dir = pick(['많으면', '적으면']);
+          return { m: { target: t.id, dir }, tokens: [M(`${t.name}의`), M('매수량이'), T('매도량보다'), M(dir)] };
+        },
+        test: (m, id, d) => m.dir === '많으면' ? d.buy[m.target] > d.sell[m.target] : d.buy[m.target] < d.sell[m.target]
+      },
+      holders: {
+        social: true,
+        make: (self, other, n) => {
+          const t = Math.random() < 0.6 ? self : other, k = Math.max(1, Math.round(n * pick([0.4, 0.55, 0.7])));
+          return { m: { target: t.id, k }, tokens: [M(`${t.name}의`), T('주식을 가진 사람이'), M(`${k}명`), T('이상이면')] };
+        },
+        test: (m, id, d) => d.holders[m.target] >= m.k
+      },
+      // --- 시장 흐름을 읽는 규칙 ---
+      otherMove: {
+        make: (self, other) => {
+          const dir = pick(['올랐으면', '올랐으면', '내렸으면']);
+          return { m: { other: other.id, dir }, tokens: [T('지난 라운드에'), M(`${other.name}의`), T('가격이'), M(dir)] };
+        },
+        test: (m, id, d) => m.dir === '올랐으면' ? d.lastMove[m.other] > 0 : d.lastMove[m.other] < 0
+      },
+      marketCount: {
+        make: () => {
+          const k = pick([2, 3, 3, 4]), dir = pick(['상승했으면', '하락했으면']);
+          return { m: { k, dir }, tokens: [T('지난 라운드에'), M(`${k}개`), T('이상의'), M('주식이'), M(dir)] };
+        },
+        test: (m, id, d) => Object.values(d.lastMove).filter(v => m.dir === '상승했으면' ? v > 0 : v < 0).length >= m.k
+      },
+      priceRank: {
+        make: () => {
+          const k = pick([2, 3]), dir = pick(['비싼', '싼']);
+          return { m: { k, dir }, tokens: [M('현재 가격이'), T('가장'), M(dir), M(`${k}개`), T('기업 안에 들면')] };
+        },
+        test: (m, id, d) => Object.values(d.price).filter(v => m.dir === '비싼' ? v > d.price[id] : v < d.price[id]).length < m.k
+      },
+      roundNumber: {
+        make: () => {
+          const k = pick([2, 3, 4]);
+          return { m: { k }, tokens: [M('라운드'), T('숫자가'), M(`${k}의`), T('배수이면')] };
+        },
+        test: (m, id, d) => d.round % m.k === 0
+      },
+      pattern: {
+        make: () => {
+          const seq = pick(['상상하', '상하하', '상하상하하', '하상상', '상상하하', '하하상상상']).split('');
+          const v = pick([700, 1000, 1300]);
+          const tokens = [T('주가가')];
+          seq.forEach(c => tokens.push(M(c === '상' ? '상승' : '하락')));
+          return { m: { seq, v }, own: true, tokens: [...tokens, T('순서를 반복하며'), M(`${v}원씩`), T('움직인다')] };
+        },
+        move: (m, id, d) => (m.seq[(d.round - 1) % m.seq.length] === '상' ? 1 : -1) * m.v
       }
-      return list;
+    };
+
+    // 이번 게임의 규칙표 하나 생성. 종류가 겹치지 않게 뽑고, 거래가 영향을 주는 규칙이 항상 3개 이상
+    function generateRules(playerCount) {
+      const shuffle = a => a.map(v => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
+      const kinds = Object.keys(RULE_KINDS);
+      const social = shuffle(kinds.filter(k => RULE_KINDS[k].social)), market = shuffle(kinds.filter(k => !RULE_KINDS[k].social));
+      const nSocial = pick([3, 3, 4]);
+      const chosen = shuffle([...social.slice(0, nSocial), ...market.slice(0, STOCKS.length - nSocial)]);
+      return STOCKS.map((s, i) => {
+        const other = pick(STOCKS.filter(x => x.id !== s.id));
+        const kind = chosen[i], made = RULE_KINDS[kind].make(s, other, playerCount);
+        const meta = { kind, ...made.m };
+        const tokens = made.tokens;
+        if (!made.own) {
+          const [yes, no] = pickEffectPair();
+          meta.yes = yes;
+          meta.no = no;
+          tokens.push(M(yes.text + ','), T('그렇지 않으면'), M(no.text));
+        }
+        return { stockId: s.id, name: s.name, icon: s.icon, tokens, meta };
+      });
+    }
+
+    // 보유량·인원수 기준은 참가 인원에 맞춰 정함
+    function makeRumors() {
+      state.rumorPlayers = activePlayers().length || 7;
+      state.rumors = [generateRules(state.rumorPlayers)];
     }
 
     function startNewGame(mode, silent = false, resetNames = false) {
@@ -750,7 +799,7 @@
         });
         state.revealedCells[p.id] = [];
       });
-      state.rumors = generateRandomRumors(1);   // 규칙표 하나를 마지막 라운드까지 그대로 사용
+      makeRumors();   // 규칙표 하나를 마지막 라운드까지 그대로 사용
       state.timerEndAt = null;
       state.timerPaused = false;
       state.timerRemaining = state.timerDuration;
@@ -819,8 +868,7 @@
       if (adminNotReady() || state.finished || window._settling) return;
       if (inProgress()) { showToast('게임 중에는 규칙표를 바꿀 수 없습니다. 게임 리셋을 이용해 주세요.', 'crimson'); return; }
       state.rumorVer += 1;
-      const next = generateRandomRumors(1)[0];
-      state.rumors[0] = next;
+      makeRumors();
       state.revealedCells = {};
       state.publicRevealedCells = [];
       state.players.forEach(p => { state.revealedCells[p.id] = []; });
@@ -1048,42 +1096,35 @@
         }, 0);
       });
 
-      // 보유자 수 계산
-      const holderCounts = {};
-      STOCKS.forEach(s => {
-        holderCounts[s.id] = state.players.filter(p => (state.portfolios[p.id][s.id] || 0) > 0).length;
+      // 이번 라운드 시장 데이터 (모든 기업을 같은 시점 기준으로 계산)
+      const d = { round: state.round, price: oldPrices, buy: {}, sell: {}, net: {}, hold: {}, holders: {}, lastMove: {} };
+      STOCKS.forEach(({ id }) => {
+        const sum = f => state.players.reduce((acc, p) => acc + (f(p) || 0), 0);
+        const trades = p => (state.myRoundTrades[p.id] || {})[id] || {};
+        d.buy[id] = sum(p => trades(p).buy);
+        d.sell[id] = sum(p => trades(p).sell);
+        d.net[id] = d.buy[id] - d.sell[id];
+        d.hold[id] = sum(p => state.portfolios[p.id][id]);
+        d.holders[id] = sum(p => (state.portfolios[p.id][id] || 0) > 0 ? 1 : 0);
+        d.lastMove[id] = oldPrices[id] - beforePrices[id];
       });
-      const maxHolders = Math.max(...Object.values(holderCounts));
-      const minHolders = Math.min(...Object.values(holderCounts));
-      const maxPrice = Math.max(...Object.values(oldPrices));
-      const minPrice = Math.min(...Object.values(oldPrices));
 
       const hits = {};
       roundRules.forEach(rule => {
-        const m = rule.meta;
-        let hit = false;
-        if (m.type === 0) {
-          const vSelf = state.roundVolume[rule.stockId] || 0;
-          const vOther = state.roundVolume[m.otherId] || 0;
-          hit = m.cmp === '많을' ? vOther > vSelf : vOther < vSelf;
-        } else if (m.type === 1) {
-          hit = m.dir === '많은' ? holderCounts[rule.stockId] === maxHolders && maxHolders > 0 : holderCounts[rule.stockId] === minHolders;
-        } else if (m.type === 2) {
-          hit = m.parity === '짝수' ? state.round % 2 === 0 : state.round % 2 === 1;
-        } else if (m.type === 3) {
-          hit = m.rank === '높은' ? oldPrices[rule.stockId] === maxPrice : oldPrices[rule.stockId] === minPrice;
-        } else {
-          const before = beforePrices[m.otherId];
-          hit = m.move === '상승' ? oldPrices[m.otherId] >= before : oldPrices[m.otherId] < before;
+        const id = rule.stockId, m = rule.meta, kind = RULE_KINDS[m.kind];
+        const p = oldPrices[id];
+        let raw = 0;
+        hits[id] = null;   // 조건 없이 계산하는 규칙은 null
+        if (kind && kind.move) {
+          raw = kind.move(m, id, d);
+        } else if (kind) {
+          hits[id] = kind.test(m, id, d);
+          const eff = hits[id] ? m.yes : m.no;
+          raw = eff.type === 'FLAT' ? eff.val : Math.round((p * eff.val) / 100);
         }
-        hits[rule.stockId] = hit;
-        if (hit) {
-          let p = state.prices[rule.stockId];
-          if (m.eff.type === 'FLAT') p += m.eff.val;
-          else p = Math.round((p * (100 + m.eff.val)) / 100);
-          state.prices[rule.stockId] = Math.max(1000, p);
-        }
-        state.history[rule.stockId].push(state.prices[rule.stockId]);
+        const move = Math.max(-MAX_MOVE, Math.min(MAX_MOVE, raw));
+        state.prices[id] = Math.max(MIN_PRICE, Math.min(MAX_PRICE, p + move));
+        state.history[id].push(state.prices[id]);
       });
 
       state.ruleHits = state.ruleHits || [];
@@ -1205,12 +1246,13 @@
         const hitRounds = (state.ruleHits || []).map((h, i) => (h && h[rule.stockId] ? i + 1 : 0)).filter(Boolean);
         const hist = state.history[rule.stockId] || [];
         return `
-          <div class="px-2.5 py-2 rounded-xl bg-zinc-950/90 border ${hitRounds.length ? 'border-emerald' : 'border-zinc-800'} text-xs leading-relaxed">
+          <div class="px-2.5 py-2 rounded-xl bg-zinc-950/90 border border-zinc-700 text-xs leading-relaxed">
             <div>
               <span class="font-black text-purple-300 mr-1">${rule.icon} ${rule.name}:</span>
               ${rule.tokens.map(t => t.mask ? `<span class="text-gold font-bold">${t.text}</span>` : `<span class="text-zinc-200">${t.text}</span>`).join(' ')}
             </div>
-            <div class="mt-1 text-[11px] font-bold ${hitRounds.length ? 'text-emerald' : 'text-zinc-500'}">${hitRounds.length ? `✅ 적용된 라운드: ${hitRounds.join(', ')}R` : '➖ 한 번도 적용되지 않음'}</div>
+            ${rule.meta.yes ? `<div class="mt-1 text-[11px] font-bold ${hitRounds.length ? 'text-emerald' : 'text-zinc-500'}">${hitRounds.length ? `✅ 조건이 맞은 라운드: ${hitRounds.join(', ')}R` : '➖ 조건이 한 번도 맞지 않음'}</div>` : ''}
+            <div class="my-1">${renderMiniChart(rule.stockId, (STOCKS.find(x => x.id === rule.stockId) || {}).color)}</div>
             <div class="text-[11px] font-bold text-zinc-300 tabular-nums">주가 ${(hist[0] || 0).toLocaleString()} → ${(hist[hist.length - 1] || 0).toLocaleString()}원</div>
           </div>`;
       }).join('');
@@ -1218,7 +1260,7 @@
         <div id="answer-sheet" class="p-3 rounded-2xl bg-purple-950/30 border border-gold/60 space-y-2">
           <div>
             <div class="text-sm font-black text-white">📜 정답 규칙표</div>
-            <div class="text-[11px] text-purple-300/80">노란 글자가 가려져 있던 칸입니다. 조건이 맞은 라운드에만 주가가 움직였습니다.</div>
+            <div class="text-[11px] text-purple-300/80">노란 글자가 가려져 있던 칸입니다. 조건이 맞지 않은 라운드에는 '그렇지 않으면' 뒤의 값이 적용됐습니다.</div>
           </div>
           ${rows}
         </div>`;
@@ -1442,7 +1484,7 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <div class="text-xs font-black text-purple-200">🔮 기업별 주가 변동 규칙표 <span class="text-[10px] font-bold text-purple-300/80">(마지막 라운드까지 동일)</span></div>
-              <div class="text-[10px] text-purple-300/80">원하는 보라색 □ 칸을 클릭하면 코인 1개로 공개됩니다.</div>
+              <div class="text-[10px] text-purple-300/80">원하는 보라색 □ 칸을 클릭하면 코인 1개로 공개됩니다.<br>주가는 한 라운드에 최대 ±${MAX_MOVE.toLocaleString()}원, ${MIN_PRICE.toLocaleString()}~${MAX_PRICE.toLocaleString()}원 사이에서 움직입니다.</div>
             </div>
             <button onclick="revealRandomCell()" class="px-2.5 py-1.5 rounded-xl bg-purple-600 text-white text-[10px] font-black shrink-0">🔓 빈칸 1개 공개 (🪙1)</button>
           </div>
@@ -1539,6 +1581,12 @@
         state.timerEndAt = null;
         state.timerPaused = true;
       } else {
+        // 첫 라운드 시작 순간의 참가 인원으로 규칙표 기준을 맞춤 (아직 아무도 규칙표를 보지 못한 상태)
+        const oldRules = !RULE_KINDS[(((state.rumors[0] || [])[0] || {}).meta || {}).kind];   // 예전 버전에서 저장된 규칙표
+        if (!inProgress() && (oldRules || state.rumorPlayers !== (activePlayers().length || 7))) {
+          state.rumorVer += 1;
+          makeRumors();
+        }
         const rem = getRemainingSec() > 0 ? getRemainingSec() : (state.timerDuration || 90);
         state.timerEndAt = serverNow() + rem * 1000;
         state.timerRemaining = rem;
