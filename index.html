@@ -119,6 +119,8 @@
       timerRemaining: 90,
       gameId: null,      // 새 게임마다 바뀌는 번호 (지난 게임 주문이 섞이는 것을 방지)
       rumorVer: 0,       // 규칙표를 새로 뽑을 때마다 증가
+      seats: {},         // 입장한 사람 { p1: { id }, ... } (관리자가 DB의 자리 목록을 보고 관리)
+      joinLocked: false, // 입장 마감 여부
       nameEpoch: 0,      // 전체 초기화 때 바뀜 → 각 휴대폰에 저장된 이름도 무효화
       finished: false,
       ruleHits: [],       // 라운드별 규칙 적중 여부 (연습게임 정답 공개용)
@@ -127,7 +129,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v7';
+    const APP_VERSION = 'v8';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -168,7 +170,31 @@
     }
     function serverNow() { return Date.now() + clock.offset; }
 
-    function isPlayer() { return /^p[1-7]$/.test(state.lockedRole || ''); }
+    // ===== 자리(플레이어 번호) 관리 =====
+    // 링크 하나로 들어와 이름을 입력하면 빈자리를 순서대로 배정. 자리는 orders 테이블의 round=0 행으로 저장하며,
+    // DB의 unique(room_code, round, role) 제약 덕분에 동시에 입장해도 같은 자리를 둘이 받을 수 없음.
+    const URL_ROLE = new URLSearchParams(window.location.search).get('role');
+    const IS_JOINER = URL_ROLE !== 'admin' && URL_ROLE !== 'test';
+    const ROLES = DEFAULT_PLAYERS.map(p => p.id);
+    const TAB_ID = Math.random().toString(36).slice(2);
+    const DEVICE_ID = (() => {
+      const fresh = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      try {
+        const saved = localStorage.getItem('goodie_device_id');
+        if (saved) return saved;
+        localStorage.setItem('goodie_device_id', fresh);
+      } catch (e) {}
+      return fresh;
+    })();
+    window._mySeat = null;     // { id, role, epoch } 내 자리
+    window._seatReady = false; // 이번 라운드의 내 기록까지 불러왔는지
+    window._lostSeat = null;   // 'kicked' | 'taken'
+    window._inactive = false;  // 같은 브라우저의 다른 창에서 게임 중
+    window._joining = false;
+    window._claimSeat = null;  // 클라우드 연결 시 설정
+    window._kickSeat = null;
+
+    function isPlayer() { return IS_JOINER; }
     function isAdmin() { return state.lockedRole === 'ADMIN'; }
 
     function esc(v) {
@@ -187,13 +213,13 @@
     }
 
     function getMyNameKey(role) {
-      return `goodie_player_name_${role}`;
+      return 'goodie_my_name';   // 자리 번호가 바뀌어도 이 휴대폰의 이름은 하나
     }
 
     function saveMyNameLocal(role, name) {
       window._myName = { role, name, epoch: state.nameEpoch || 0 };   // 저장이 막힌 브라우저 대비
       try {
-        if (role && /^p[1-7]$/.test(role) && name) {
+        if (name) {
           localStorage.setItem(getMyNameKey(role), name);
           localStorage.setItem(getMyNameKey(role) + '_epoch', String(state.nameEpoch || 0));
         }
@@ -202,9 +228,9 @@
 
     function loadMyNameLocal(role) {
       const mem = window._myName;
-      if (mem && mem.role === role && mem.epoch === (state.nameEpoch || 0)) return mem.name;
+      if (mem && mem.epoch === (state.nameEpoch || 0)) return mem.name;
       try {
-        if (role && /^p[1-7]$/.test(role)) {
+        {
           // 저장 이후 관리자가 전체 초기화를 했다면 옛 이름은 사용하지 않음
           const epoch = localStorage.getItem(getMyNameKey(role) + '_epoch') || '0';
           if (epoch !== String(state.nameEpoch || 0)) return '';
@@ -257,6 +283,7 @@
       const me = getPlayer(role);
       return clone({
         gameId: state.gameId,
+        seat: (window._mySeat || {}).id,
         round: state.round,
         rumorVer: state.rumorVer,
         seq: window._mySeq,
@@ -285,7 +312,7 @@
 
     // 새로고침 후 이번 라운드의 내 거래 내역 복구 (휴대폰 저장본 또는 DB 저장본 중 최신)
     function restoreMyOrder(o) {
-      if (!o || !isPlayer() || state.finished) return false;
+      if (!o || !window._mySeat || o.seat !== window._mySeat.id || state.finished) return false;
       if (o.gameId !== state.gameId || o.round !== state.round || !(o.seq > window._mySeq)) return false;
       applyOrder(state.lockedRole, o);
       window._mySeq = o.seq;
@@ -294,6 +321,7 @@
 
     // 이름은 라운드가 바뀌어도 휴대폰에 저장된 것이 우선. 관리자 쪽과 다르면 다시 전송
     function reconcileMyName(roomName) {
+      if (!window._mySeat || !window._seatReady) return;
       const saved = loadMyNameLocal(state.lockedRole);
       if (!saved) return;
       getPlayer(state.lockedRole).name = saved;
@@ -302,6 +330,7 @@
 
     // 관리자가 저장한 방 상태 수신 (DB·탭 공통)
     function receiveRoom(data) {
+      if (window._inactive) return false;
       if (!data || !data.gameId || !Array.isArray(data.rumors) || data.rumors.length === 0) return false;
       if (!(data.updatedAt > state.updatedAt)) return false;
       const prev = { gameId: state.gameId, round: state.round, started: state.updatedAt > 0 };
@@ -333,13 +362,14 @@
         if (!sameGame) closeResultModal();
       }
       render();
-      if (state.finished && window._shownResultGame !== state.gameId) openResultModal();
+      if (state.finished && (!isPlayer() || window._seatReady && window._mySeat) && window._shownResultGame !== state.gameId) openResultModal();
       return true;
     }
 
     // 관리자: 플레이어 한 명의 주문 반영
     function mergeOrder(role, o) {
       if (!isAdmin() || !/^p[1-7]$/.test(role) || !o) return;
+      if (!state.seats[role] || state.seats[role].id !== o.seat) return;   // 강퇴되었거나 지난 사람의 주문 무시
       if (o.gameId !== state.gameId || o.round !== state.round) return;   // 지난 게임·지난 라운드 주문 무시
       if (!(o.seq > (window._orderSeq[role] || 0))) return;
       window._orderSeq[role] = o.seq;
@@ -352,6 +382,145 @@
       }
       if (nameChanged) pushState();
       render();
+    }
+
+    // 한 자리를 새 사람 기준(현금 10만원, 코인 3개)으로 되돌림
+    function resetSeatData(role, name) {
+      const base = DEFAULT_PLAYERS.find(p => p.id === role);
+      const pl = getPlayer(role);
+      pl.name = name || base.name;
+      pl.coins = base.coins;
+      state.cash[role] = 100000;
+      state.portfolios[role] = {};
+      state.myRoundTrades[role] = {};
+      STOCKS.forEach(s => {
+        state.portfolios[role][s.id] = 0;
+        state.myRoundTrades[role][s.id] = { buy: 0, sell: 0 };
+      });
+      state.revealedCells[role] = [];
+      state.submitted[role] = false;
+      delete window._orderSeq[role];
+    }
+
+    // 관리자: DB의 자리 목록과 비교해 새로 입장·퇴장한 사람 반영
+    function syncSeatsAsAdmin(rows) {
+      let changed = false;
+      ROLES.forEach(role => {
+        const row = rows.find(x => x.role === role);
+        const cur = state.seats[role];
+        if (row && (!cur || cur.id !== row.id)) {
+          resetSeatData(role, row.name);
+          state.seats[role] = { id: row.id };
+          showToast(`🙋 ${esc(row.name)}님이 입장했습니다.`, 'emerald');
+          changed = true;
+        } else if (!row && cur) {
+          resetSeatData(role);
+          delete state.seats[role];
+          changed = true;
+        }
+      });
+      if (changed) { pushState(); render(); }
+    }
+
+    // 플레이어: 내 기기의 자리가 있는지 확인. claim=true면 방금 직접 입장했거나 페이지를 새로 연 경우
+    function syncMySeat(rows, claim = false) {
+      if (window._inactive) return;
+      const mine = rows.find(x => x.dev === DEVICE_ID);
+      const had = window._mySeat;
+      if (mine) {
+        if (had && had.id === mine.id) return;
+        if (!claim) {   // 다른 창에서 입장한 것이므로 이 창은 쉬게 함
+          window._inactive = true;
+          render();
+          return;
+        }
+        window._mySeat = { id: mine.id, role: mine.role, epoch: state.nameEpoch || 0 };
+        window._seatReady = false;
+        window._lostSeat = null;
+        window._mySeq = 0;
+        state.lockedRole = state.viewerId = mine.role;
+        const known = state.seats[mine.role] && state.seats[mine.role].id === mine.id;
+        if (!known) resetSeatData(mine.role, mine.name);
+        try { restoreMyOrder(JSON.parse(localStorage.getItem(myOrderKey()) || 'null')); } catch (e) {}
+        postLocal({ type: 'TAKEOVER', seat: mine.id, tab: TAB_ID });
+        render();
+      } else if (had) {
+        window._mySeat = null;
+        window._mySeq = 0;
+        window._lostSeat = { why: rows.some(x => x.id === had.id) ? 'taken' : 'kicked', epoch: had.epoch };
+        closeResultModal();
+        render();
+      }
+    }
+
+    // 현재 쓰이고 있는 이름인지 (이름을 바꾼 경우까지 고려)
+    function findSeatByName(rows, name) {
+      const norm = v => String(v || '').replace(/\s+/g, '').toLowerCase();
+      return rows.find(x => {
+        const cur = state.seats[x.role] && state.seats[x.role].id === x.id ? getPlayer(x.role).name : x.name;
+        return norm(cur) === norm(name);
+      });
+    }
+
+    async function joinGame(takeover = false) {
+      const inp = document.getElementById('first-name-input');
+      if (!inp || window._joining) return;
+      const name = inp.value.trim().slice(0, 12);
+      if (!name) { showToast('이름을 1자 이상 입력해 주세요.', 'crimson'); return; }
+      if (!window._claimSeat) { showToast('서버에 연결되지 않았습니다. 새로고침해 주세요.', 'crimson'); return; }
+      window._joining = true;
+      const btn = document.getElementById('join-btn');
+      if (btn) btn.textContent = '입장하는 중...';
+      let result = 'error';
+      try { result = await window._claimSeat(name, takeover); } catch (e) { console.error(e); }
+      window._joining = false;
+      if (btn) btn.textContent = '입장하기';
+      if (result === 'ok') {
+        showToast(`${esc(getPlayer(state.lockedRole).name)}님, 환영합니다!`, 'emerald');
+      } else if (result === 'full') {
+        showToast('자리가 모두 찼습니다. (7/7명)', 'crimson');
+      } else if (result === 'locked') {
+        showToast('🔒 입장이 마감되었습니다. 관리자에게 문의하세요.', 'crimson');
+      } else if (result === 'duplicate') {
+        askConfirm('이미 입장한 이름입니다', `<b>${esc(name)}</b> 이름으로 입장한 사람이 있습니다.<br>본인이면 이 기기에서 이어서 할 수 있고, 먼저 쓰던 화면은 멈춥니다.<br>본인이 아니면 취소하고 다른 이름을 써 주세요.`, '본인, 이어하기', () => joinGame(true));
+      } else {
+        showToast('⚠️ 입장하지 못했습니다. 잠시 후 다시 눌러 주세요.', 'crimson');
+      }
+    }
+
+    function askKick(role) {
+      if (!isAdmin() || adminNotReady() || !state.seats[role]) return;
+      const seatId = state.seats[role].id;
+      askConfirm('🚫 강퇴', `<b>${esc(getPlayer(role).name)}</b>님을 내보낼까요?<br>현금·주식·코인 기록이 사라지고 자리가 비워집니다.`, '강퇴', async () => {
+        const ok = window._kickSeat && await window._kickSeat(role, seatId);
+        showToast(ok ? '🚫 강퇴했습니다. 자리가 비었습니다.' : '⚠️ 강퇴하지 못했습니다. 다시 시도해 주세요.', ok ? 'emerald' : 'crimson');
+      });
+    }
+
+    function toggleJoinLock() {
+      if (!isAdmin() || adminNotReady()) return;
+      state.joinLocked = !state.joinLocked;
+      pushState();
+      render();
+    }
+
+    function inviteLink() {
+      const room = new URLSearchParams(window.location.search).get('room');
+      return `${location.origin}${location.pathname}${room ? `?room=${encodeURIComponent(room)}` : ''}`;
+    }
+
+    async function copyInvite() {
+      try {
+        await navigator.clipboard.writeText(inviteLink());
+        showToast('🔗 초대 링크를 복사했습니다. 모두에게 이 링크 하나만 보내세요.', 'emerald');
+      } catch (e) {
+        window.prompt('이 링크를 복사하세요', inviteLink());
+      }
+    }
+
+    // 순위에 표시할 사람 (빈자리 제외, 혼자 테스트 화면은 7명 전부)
+    function activePlayers() {
+      return URL_ROLE === 'test' ? state.players : state.players.filter(p => state.seats[p.id]);
     }
 
     // 저장된 방이 없을 때 관리자가 첫 상태를 만들어 올림
@@ -389,6 +558,8 @@
         gameId: state.gameId,
         rumorVer: state.rumorVer,
         nameEpoch: state.nameEpoch,
+        seats: state.seats,
+        joinLocked: state.joinLocked,
         finished: state.finished,
         ruleHits: state.ruleHits,
         timerPaused: state.timerPaused,
@@ -414,6 +585,10 @@
             receiveRoom(msg.payload);
           } else if (msg.type === 'ORDER') {
             mergeOrder(msg.role, msg.payload);
+          } else if (msg.type === 'TAKEOVER' && msg.tab !== TAB_ID && window._mySeat && msg.seat === window._mySeat.id) {
+            window._inactive = true;   // 같은 브라우저에서 새 창을 열면 먼저 창은 멈춤
+            closeResultModal();
+            render();
           }
         };
 
@@ -563,6 +738,7 @@
         state.roundVolume[s.id] = 0;
       });
       state.players = JSON.parse(JSON.stringify(DEFAULT_PLAYERS));
+      if (resetNames) state.seats = {};
       if (!resetNames) state.players.forEach(p => { p.name = keepNames[p.id] || p.name; });
       state.cash = {};
       state.portfolios = {};
@@ -632,7 +808,7 @@
 
     function askFullReset() {
       if (isPlayer() || adminNotReady()) return;
-      askConfirm('🗑️ 전체 초기화', '<b>이름까지 모두 지우고</b> 완전히 처음부터 시작합니다.<br>플레이어들은 이름을 다시 입력해야 합니다.', '전체 초기화', fullResetGame);
+      askConfirm('🗑️ 전체 초기화', '<b>이름까지 모두 지우고</b> 완전히 처음부터 시작합니다.<br>모두 자리에서 나가고, 이름을 다시 입력해야 합니다.', '전체 초기화', fullResetGame);
     }
 
     function fullResetGame() {
@@ -640,7 +816,7 @@
       clearAllSavedNames();
       state.nameEpoch = Date.now();   // 각 휴대폰에 저장된 이름까지 무효화
       startNewGame(state.mode, true, true);
-      window._clearOrders();          // DB의 지난 주문 기록 삭제
+      window._clearOrders(true);      // DB의 지난 주문과 자리 배정까지 삭제
       showToast('🔄 모든 참가자 이름(멤버 1~7)과 게임 상태가 초기화되었습니다.', 'emerald');
       pushState();
       render();
@@ -700,11 +876,11 @@
 
     // 처음 접속했거나 관리자가 전체 초기화한 뒤에는 이름부터 입력
     function needsFirstName() {
-      return isPlayer() && !loadMyNameLocal(state.lockedRole);
+      return isPlayer() && !window._mySeat;
     }
 
-    function saveMyName(inputId = 'rename-input') {
-      const inp = document.getElementById(inputId);
+    function saveMyName() {
+      const inp = document.getElementById('rename-input');
       if (!inp) return;
       const next = inp.value.trim();
       if (!next) {
@@ -712,10 +888,15 @@
         return;
       }
       const me = getPlayer(state.viewerId);
+      const same = v => v.replace(/\s+/g, '').toLowerCase();
+      if (activePlayers().some(p => p.id !== me.id && same(p.name) === same(next))) {
+        showToast('다른 참가자가 쓰고 있는 이름입니다.', 'crimson');
+        return;
+      }
       me.name = next.slice(0, 12);
       saveMyNameLocal(me.id, me.name);
       closeResultModal();
-      showToast(`${inputId === 'first-name-input' ? `${esc(me.name)}님, 환영합니다!` : `이름이 "${esc(me.name)}"(으)로 변경되었습니다.`}`, 'emerald');
+      showToast(`이름이 "${esc(me.name)}"(으)로 변경되었습니다.`, 'emerald');
       pushState();
       render();
     }
@@ -723,6 +904,7 @@
     // 게임 종료 후, 또는 타이머가 끝나 마감 처리 중일 때는 거래·공개 차단
     function playBlocked() {
       if (needsFirstName()) { showToast('이름을 먼저 입력해 주세요.', 'crimson'); return true; }
+      if (window._inactive || isPlayer() && !window._seatReady) return true;
       if (state.finished) { showToast('게임이 종료되었습니다.', 'crimson'); return true; }
       if (!state.timerEndAt) {
         showToast(state.timerPaused ? '⏸ 일시정지 중입니다.' : '⏳ 관리자가 타이머를 시작하면 거래할 수 있습니다.', 'crimson');
@@ -955,6 +1137,7 @@
     // 내 변경사항 전송: 관리자는 방 전체, 플레이어는 자기 주문만, 역할 없는 테스트 화면은 전송 안 함
     function pushState() {
       if (isPlayer()) {
+        if (!window._mySeat || !window._seatReady || window._inactive) return;
         window._mySeq = Math.max(Date.now(), window._mySeq + 1);
         const order = getMyOrder();
         try { localStorage.setItem(myOrderKey(), JSON.stringify(order)); } catch (e) {}
@@ -996,7 +1179,7 @@
       const el = document.getElementById('app-modal');
       if (!el) return;
       window._shownResultGame = state.gameId;
-      const ranked = state.players.map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
+      const ranked = activePlayers().map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
       el.innerHTML = `
         <div class="w-full max-w-sm rounded-2xl bg-surface border border-gold p-4 space-y-3 shadow-2xl">
           <div class="text-center">
@@ -1085,7 +1268,7 @@
       const vBar = document.getElementById('viewer-bar');
       if (vBar) {
         if (state.lockedRole) {
-          const label = state.lockedRole === 'ADMIN' ? '👑 관리자 전용 화면' : `${getPlayer(state.lockedRole).avatar} ${esc(getPlayer(state.lockedRole).name)} 전용 화면`;
+          const label = needsFirstName() ? '입장 전' : state.lockedRole === 'ADMIN' ? '👑 관리자 전용 화면' : `${getPlayer(state.lockedRole).avatar} ${esc(getPlayer(state.lockedRole).name)} 전용 화면`;
           vBar.innerHTML = `<div class="px-2.5 py-1 rounded-lg bg-zinc-900 border border-gold/40 text-[11px] font-bold text-gold">🔒 ${label} (타인 열람 차단됨)</div>`;
         } else {
           vBar.innerHTML = `
@@ -1102,7 +1285,7 @@
       const roundRules = state.rumors[state.round - 1] || [];
 
       if (state.viewerId === 'ADMIN') {
-        const ranked = state.players.map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
+        const ranked = activePlayers().map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
         document.getElementById('app-main').innerHTML = `
           <div class="p-3.5 rounded-2xl bg-purple-950/40 border border-purple-400/50 space-y-2.5">
             <div class="flex items-center justify-between gap-2">
@@ -1166,8 +1349,15 @@
           </div>
 
           <div class="p-3 rounded-2xl bg-card border border-zinc-800 space-y-2">
-            <div class="text-xs font-black text-white">👥 7인 실시간 자산 및 주문 확정 현황</div>
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-xs font-black text-white">👥 참가자 ${ranked.length}/7명 자산 및 주문 현황</div>
+              ${isAdmin() ? `<div class="flex items-center gap-1.5 shrink-0">
+                <button onclick="copyInvite()" class="px-2.5 py-1 rounded-lg bg-gold text-obsidian text-[10px] font-black">🔗 초대 링크 복사</button>
+                <button onclick="toggleJoinLock()" class="px-2.5 py-1 rounded-lg border text-[10px] font-black ${state.joinLocked ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-emerald/20 border-emerald text-emerald'}">${state.joinLocked ? '🔒 입장 마감됨' : '🔓 입장 받는 중'}</button>
+              </div>` : ''}
+            </div>
             <div class="space-y-1.5">
+              ${ranked.length ? '' : `<div class="py-4 text-center rounded-xl bg-zinc-950 border border-dashed border-zinc-700 text-[11px] text-zinc-400">아직 입장한 사람이 없습니다. 초대 링크를 보내 주세요.</div>`}
               ${ranked.map((r, i) => `
                 <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
                   <div class="flex items-center gap-2">
@@ -1178,10 +1368,11 @@
                       ${state.submitted[r.p.id] ? '✅ 확정' : '⏳ 대기'}
                     </span>
                   </div>
-                  <div class="text-right">
+                  <div class="text-right ml-auto">
                     <div class="font-black text-emerald">${r.total.toLocaleString()}원</div>
                     <div class="text-[10px] text-zinc-400">현금 ${(state.cash[r.p.id] || 0).toLocaleString()} · 🪙${r.p.coins}</div>
                   </div>
+                  ${isAdmin() ? `<button onclick="askKick('${r.p.id}')" class="ml-2 px-2 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/60 text-rose-300 text-[10px] font-black shrink-0">강퇴</button>` : ''}
                 </div>
               `).join('')}
             </div>
@@ -1191,31 +1382,46 @@
       }
 
       // 관리자가 만든 게임을 아직 받지 못한 플레이어는 대기 화면 표시
-      if (isPlayer() && (!window._ready || !state.gameId)) {
+      if (isPlayer() && (!window._ready || !state.gameId || (window._mySeat && !window._seatReady && !window._inactive))) {
         document.getElementById('app-main').innerHTML = `
           <div class="py-12 px-4 text-center rounded-2xl bg-card border border-gold/40 space-y-2">
             <div class="text-3xl">⏳</div>
-            <div class="text-sm font-black text-white">${window._ready ? '관리자가 게임을 열기를 기다리는 중입니다' : '게임 상태를 불러오는 중입니다'}</div>
+            <div class="text-sm font-black text-white">${window._ready && !state.gameId ? '관리자가 게임을 열기를 기다리는 중입니다' : '게임 상태를 불러오는 중입니다'}</div>
             <div class="text-[11px] text-zinc-400">연결되면 자동으로 화면이 바뀝니다.<br>계속 이 화면이면 관리자 화면(?role=admin)을 새로고침해 주세요. (${APP_VERSION})</div>
+          </div>`;
+        return;
+      }
+
+      if (window._inactive || window._lostSeat && window._lostSeat.epoch === (state.nameEpoch || 0)) {
+        const [icon, title, desc, btn, act] = window._inactive
+          ? ['🪟', '다른 창에서 게임 중입니다', '한 사람은 창 하나로만 참여할 수 있습니다.', '이 창에서 계속하기', 'location.reload()']
+          : window._lostSeat.why === 'taken'
+            ? ['📱', '다른 기기에서 이어서 하고 있습니다', '같은 이름으로 다른 기기에서 입장했습니다.', '다시 입장하기', 'window._lostSeat=null;render()']
+            : ['🚫', '게임에서 나가게 되었습니다', '관리자가 이 자리를 비웠습니다.', '다시 입장하기', 'window._lostSeat=null;render()'];
+        document.getElementById('app-main').innerHTML = `
+          <div class="mt-6 py-10 px-5 text-center rounded-2xl bg-card border border-rose-500 space-y-3">
+            <div class="text-5xl">${icon}</div>
+            <div class="text-lg font-black text-white">${title}</div>
+            <div class="text-xs text-zinc-400">${desc}</div>
+            <button onclick="${act}" class="px-5 py-3 rounded-2xl bg-zinc-800 border border-zinc-600 text-zinc-200 font-black text-xs">${btn}</button>
           </div>`;
         return;
       }
 
       if (needsFirstName()) {
         if (document.getElementById('first-name-input')) return;   // 입력 중인 글자가 지워지지 않도록 유지
-        const mine = getPlayer(state.lockedRole);
-        const known = /^멤버 [1-7]$/.test(mine.name) ? '' : mine.name;
+        const known = loadMyNameLocal();
         document.getElementById('app-main').innerHTML = `
           <div class="mt-6 p-5 text-center rounded-2xl bg-card border border-gold/60 space-y-4">
-            <div class="text-5xl">${mine.avatar}</div>
+            <div class="text-5xl">👋</div>
             <div>
               <div class="text-lg font-black text-white">이름을 입력해 주세요</div>
-              <div class="text-xs text-zinc-400 mt-1">게임에서 다른 참가자에게 보이는 이름입니다.</div>
+              <div class="text-xs text-zinc-400 mt-1">입장한 순서대로 자리가 정해집니다. (최대 7명)</div>
             </div>
             <input id="first-name-input" type="text" maxlength="12" value="${esc(known)}" placeholder="이름 (최대 12자)" autocomplete="off"
-              onkeydown="if(event.key==='Enter' && !event.isComposing) saveMyName('first-name-input')"
+              onkeydown="if(event.key==='Enter' && !event.isComposing) joinGame()"
               class="w-full px-3 py-3 rounded-xl bg-zinc-950 border border-zinc-700 focus:border-gold text-base text-center font-bold text-white outline-none" />
-            <button onclick="saveMyName('first-name-input')" class="w-full py-3.5 rounded-2xl bg-gold text-obsidian font-black text-sm">입장하기</button>
+            <button id="join-btn" onclick="joinGame()" class="w-full py-3.5 rounded-2xl bg-gold text-obsidian font-black text-sm">입장하기</button>
           </div>`;
         return;
       }
@@ -1402,14 +1608,11 @@
 
     // 아래 동기화 모듈은 DOMContentLoaded보다 먼저 실행되므로, 역할 설정은 여기서 즉시 끝내야 함
     (function initGame() {
-      const params = new URLSearchParams(window.location.search);
-      const roleParam = params.get('role');
-      if (roleParam === 'admin') {
+      if (URL_ROLE === 'admin') {
         state.lockedRole = 'ADMIN';
         state.viewerId = 'ADMIN';
-      } else if (/^p[1-7]$/.test(roleParam)) {
-        state.lockedRole = roleParam;
-        state.viewerId = roleParam;
+      } else if (IS_JOINER) {
+        state.lockedRole = state.viewerId = 'p1';   // 자리를 받기 전 임시값 (입장하면 실제 번호로 바뀜)
       }
       document.getElementById('app-version').textContent = APP_VERSION;
       startTimerLoop();
@@ -1456,7 +1659,7 @@
 
     function initSupabaseSync() {
       if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
-      if (!state.lockedRole) return;   // ?role= 없는 화면은 혼자 테스트용 (방 상태를 건드리지 않음)
+      if (!state.lockedRole) return;   // ?role=test 화면은 혼자 테스트용 (방 상태를 건드리지 않음)
 
       const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
         auth: { persistSession: false },
@@ -1476,13 +1679,15 @@
       };
 
       // --- 저장: 한 번에 하나씩, 실패하면 다음 주기에 재시도 ---
-      let dirty = false, needClear = false, pushing = null;
+      let dirty = false, needClear = false, clearSeats = false, clearGen = 0, pushing = null;
       const pushOnce = async () => {
         if (isAdmin()) {
           if (needClear) {
-            const { error } = await sb.from('orders').delete().eq('room_code', ROOM_CODE);
+            // round 0 = 자리 배정. 전체 초기화 때만 함께 삭제
+            const { error } = await sb.from('orders').delete().eq('room_code', ROOM_CODE).gte('round', clearSeats ? 0 : 1);
             if (!check('이전 주문 삭제 실패', error)) return false;
-            needClear = false;
+            needClear = clearSeats = false;
+            clearGen++;
           }
           const { error } = await sb.from('game_rooms').upsert({
             room_code: ROOM_CODE,
@@ -1494,7 +1699,7 @@
           }, { onConflict: 'room_code' });
           return check('DB 저장 실패', error);
         }
-        if (!state.gameId || !window._mySeq) return true;
+        if (!state.gameId || !window._mySeq || !window._mySeat || window._inactive) return true;
         const { error } = await sb.from('orders').upsert({
           id: orderId(ROOM_CODE, state.round, state.lockedRole),
           room_code: ROOM_CODE,
@@ -1530,8 +1735,65 @@
         }
         return true;
       };
+      // 자리 목록 (orders의 round=0 행)
+      const fetchSeats = async () => {
+        const { data, error } = await sb.from('orders').select('role, payload').eq('room_code', ROOM_CODE).eq('round', 0);
+        if (!check('자리 확인 실패', error)) return null;
+        return (data || []).filter(o => o.payload && o.payload.id).map(o => ({ role: o.role, ...o.payload }));
+      };
+      const pullSeats = async (claim = false) => {
+        const gen = clearGen;
+        const rows = await fetchSeats();
+        if (!rows) return false;
+        if (isAdmin()) {
+          if (gen === clearGen && !(needClear && clearSeats)) syncSeatsAsAdmin(rows);   // 초기화 직전 목록은 버림
+        } else if (!window._joining) {
+          syncMySeat(rows, claim);
+        }
+        return true;
+      };
+      window._claimSeat = async (name, takeover) => {
+        if (!(await pullRoom())) return 'error';
+        const done = async (rows) => {
+          saveMyNameLocal(null, name);
+          syncMySeat(rows, true);
+          await finishSeat();
+          return window._mySeat ? 'ok' : 'error';
+        };
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const rows = await fetchSeats();
+          if (!rows) return 'error';
+          if (rows.some(x => x.dev === DEVICE_ID)) return done(rows);
+          const dup = findSeatByName(rows, name);
+          if (dup && !takeover) return 'duplicate';
+          if (dup) {
+            const { error } = await sb.from('orders').update({ payload: { id: dup.id, dev: DEVICE_ID, name } })
+              .eq('room_code', ROOM_CODE).eq('round', 0).eq('role', dup.role);
+            if (!check('입장 실패', error)) return 'error';
+            continue;
+          }
+          if (state.joinLocked) return 'locked';
+          const role = ROLES.find(x => !rows.some(y => y.role === x));
+          if (!role) return 'full';
+          const { error } = await sb.from('orders').insert({
+            id: orderId(ROOM_CODE, 0, role), room_code: ROOM_CODE, round: 0, role,
+            payload: { id: `${TAB_ID}-${Date.now().toString(36)}`, dev: DEVICE_ID, name },
+            submitted_at: new Date().toISOString()
+          });
+          // 23505 = 동시에 누른 다른 사람이 먼저 받은 자리 → 다음 빈자리로 재시도
+          if (error && error.code !== '23505') { check('입장 실패', error); return 'error'; }
+        }
+        return 'error';
+      };
+      window._kickSeat = async (role, seatId) => {
+        const { error } = await sb.from('orders').delete()
+          .eq('room_code', ROOM_CODE).eq('round', 0).eq('role', role).eq('payload->>id', seatId);
+        return check('강퇴 실패', error) && (await pullSeats());
+      };
+
       const pullOrders = async () => {
         if (!isAdmin()) return true;
+        if (!(await pullSeats())) return false;
         const { data, error } = await sb.from('orders').select('role, payload')
           .eq('room_code', ROOM_CODE).eq('round', state.round);
         if (!check('주문 불러오기 실패', error)) return false;
@@ -1539,7 +1801,7 @@
         return true;
       };
       const pullMyOrder = async () => {
-        if (!isPlayer() || !state.gameId) return true;
+        if (!window._mySeat || !state.gameId) return true;
         const { data, error } = await sb.from('orders').select('payload')
           .eq('room_code', ROOM_CODE).eq('round', state.round).eq('role', state.lockedRole).maybeSingle();
         if (!check('내 주문 불러오기 실패', error)) return false;
@@ -1547,19 +1809,32 @@
         return true;
       };
 
+      // 자리를 받은 뒤 이번 라운드의 내 기록을 불러와야 거래 가능 (이어하기·새로고침 시 거래 유지)
+      const finishSeat = async () => {
+        const seat = window._mySeat;
+        if (!seat || window._seatReady || !state.gameId || !(await pullMyOrder()) || window._mySeat !== seat) return;
+        const admitted = state.seats[seat.role] && state.seats[seat.role].id === seat.id;
+        window._seatReady = true;
+        if (window._mySeq > 0) window._syncPush();   // 전송 못 한 채 새로고침된 주문 재전송
+        reconcileMyName(admitted ? getPlayer(seat.role).name : null);
+        render();
+        if (state.finished && window._shownResultGame !== state.gameId) openResultModal();
+      };
+
       let syncing = false, again = false, booted = false;
       const syncNow = async () => {
+        if (window._inactive) return;
         if (syncing) { again = true; return; }
         syncing = true;
         try {
           do {
             again = false;
-            const ok = (await pullRoom()) && (await pullOrders());
-            if (ok && !booted && (await pullMyOrder())) {
+            const ok = (await pullRoom()) && (isPlayer() ? await pullSeats(!booted) : await pullOrders());
+            if (ok) await finishSeat();
+            if (ok && !booted) {
               booted = true;
               markReady();
               if (isAdmin() && state.updatedAt <= 1) pushState();  // 저장된 방이 없으면 새로 생성
-              if (isPlayer() && window._mySeq > 0) dirty = true;   // 전송 못 한 채 새로고침된 주문 재전송
             }
           } while (again);
           if (booted) await flush();
@@ -1572,7 +1847,7 @@
 
       window._isCloudReady = true;
       window._syncPush = () => { dirty = true; if (booted) flush(); };
-      window._clearOrders = () => { needClear = true; };
+      window._clearOrders = (withSeats = false) => { needClear = true; clearSeats = clearSeats || withSeats; clearGen++; };
       window._beforeSettle = async () => {
         try {
           await flush();
