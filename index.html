@@ -676,8 +676,14 @@
       const isPlayerOnly = state.lockedRole && state.lockedRole !== 'ADMIN';
       const btnPractice = document.getElementById('btn-mode-practice');
       const btnMain = document.getElementById('btn-mode-main');
-      if (btnPractice) btnPractice.classList.toggle('hidden', isPlayerOnly);
-      if (btnMain) btnMain.classList.toggle('hidden', isPlayerOnly);
+      if (btnPractice) {
+        btnPractice.classList.toggle('hidden', isPlayerOnly);
+        btnPractice.className = `${isPlayerOnly ? 'hidden ' : ''}px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${state.mode === 'PRACTICE' ? 'bg-emerald/20 border-emerald text-emerald' : 'bg-zinc-900 border-zinc-700 text-zinc-400'}`;
+      }
+      if (btnMain) {
+        btnMain.classList.toggle('hidden', isPlayerOnly);
+        btnMain.className = `${isPlayerOnly ? 'hidden ' : ''}px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${state.mode === 'MAIN' ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-zinc-900 border-zinc-700 text-zinc-400'}`;
+      }
 
       const vBar = document.getElementById('viewer-bar');
       if (vBar) {
@@ -716,7 +722,7 @@
                 <button onclick="toggleTimer()" class="px-3 py-1.5 rounded-xl ${state.timerEndAt ? 'bg-rose-500 text-white' : 'bg-emerald text-white'} font-black text-[11px]">
                   ${state.timerEndAt ? '⏸ 일시정지' : '▶ 타이머 시작'}
                 </button>
-                <span class="px-2.5 py-1 rounded-lg bg-zinc-950 border border-purple-400/40 text-xs font-black text-gold tabular-nums">⏱️ ${formatTime(getRemainingSec())}</span>
+                <span id="admin-timer-text" class="px-2.5 py-1 rounded-lg bg-zinc-950 border border-purple-400/40 text-xs font-black text-gold tabular-nums">⏱️ ${formatTime(getRemainingSec())}</span>
               </div>
               <div class="flex items-center gap-1">
                 ${[60, 90, 120].map(sec => `
@@ -922,10 +928,15 @@
       if (window._timerInterval) clearInterval(window._timerInterval);
       window._timerInterval = setInterval(() => {
         const rem = getRemainingSec();
+        const formatted = `⏱️ ${formatTime(rem)}`;
         const badge = document.getElementById('timer-badge');
         if (badge) {
-          badge.textContent = `⏱️ ${formatTime(rem)}`;
+          badge.textContent = formatted;
           badge.classList.toggle('hidden', !state.timerEndAt && rem === state.timerDuration);
+        }
+        const adminTimer = document.getElementById('admin-timer-text');
+        if (adminTimer) {
+          adminTimer.textContent = formatted;
         }
         // 타이머가 0초가 되면 관리자(또는 잠금 없는 호스트)가 주문 미확정자 포함 그대로 라운드 자동 마감
         if (state.timerEndAt && rem === 0 && window._autoSettledRound !== state.round) {
@@ -1082,6 +1093,7 @@
               round: state.round,
               role: state.viewerId,
               payload: {
+                name: (getPlayer(state.viewerId) || {}).name || state.viewerId,
                 submitted: !!state.submitted[state.viewerId],
                 cash: state.cash[state.viewerId] || 0,
                 portfolio: state.portfolios[state.viewerId] || {},
@@ -1128,7 +1140,10 @@
             state.cash[o.role] = o.payload.cash;
             state.portfolios[o.role] = o.payload.portfolio;
             const pl = getPlayer(o.role);
-            if (pl) pl.coins = o.payload.coins;
+            if (pl) {
+              pl.coins = o.payload.coins;
+              if (o.payload.name) pl.name = o.payload.name;
+            }
             render();
           })
           .subscribe();
