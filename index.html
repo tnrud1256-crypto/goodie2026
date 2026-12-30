@@ -57,9 +57,18 @@
       </div>
       <div class="flex items-center gap-1.5">
         <span id="sync-badge" class="px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-400 text-[10px] font-bold">⚪ 오프라인</span>
-        <span id="timer-badge" class="hidden px-2.5 py-1.5 rounded-xl bg-zinc-900 border border-gold/50 text-gold text-[11px] font-black tabular-nums">⏱️ 01:30</span>
         <button id="btn-mode-practice" onclick="askStartGame('PRACTICE')" class="px-2.5 py-1.5 rounded-xl bg-emerald/20 border border-emerald text-emerald text-[11px] font-black">🧪 연습 3R</button>
         <button id="btn-mode-main" onclick="askStartGame('MAIN')" class="px-2.5 py-1.5 rounded-xl bg-zinc-900 border border-zinc-700 text-zinc-400 text-[11px] font-black">🔥 본게임 20R</button>
+      </div>
+    </div>
+    <!-- 큰 타이머 (스크롤해도 상단에 고정) -->
+    <div id="timer-bar" class="rounded-2xl border-2 px-4 pt-1.5 pb-2" style="display:none">
+      <div class="flex items-center justify-between gap-3">
+        <span id="timer-label" class="text-sm font-black"></span>
+        <span id="timer-badge" class="font-black tabular-nums" style="font-size:44px;line-height:1.1;letter-spacing:1px"></span>
+      </div>
+      <div class="mt-1 rounded-full overflow-hidden" style="height:6px;background:rgba(255,255,255,.12)">
+        <div id="timer-progress" class="h-full rounded-full" style="width:100%;transition:width .25s linear"></div>
       </div>
     </div>
     <!-- 7인 시점 전환 바 -->
@@ -73,7 +82,7 @@
   <div id="app-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" style="display:none;"></div>
 
   <!-- 토스트 -->
-  <div id="app-toast" class="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-[100] transition-all duration-300 opacity-0 -translate-y-2"></div>
+  <div id="app-toast" style="top:230px" class="pointer-events-none fixed left-1/2 -translate-x-1/2 z-[100] transition-all duration-300 opacity-0 -translate-y-2"></div>
 
   <script>
     const STOCKS = [
@@ -129,7 +138,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v11';
+    const APP_VERSION = 'v12';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -1596,16 +1605,35 @@
       render();
     }
 
+    // 진행 중=금색, 10초 이하=빨강, 일시정지=분홍, 시작 전=회색
+    function renderBigTimer(rem) {
+      const bar = document.getElementById('timer-bar');
+      if (!bar) return;
+      const hidden = state.finished || (isPlayer() && !state.gameId);
+      bar.style.display = hidden ? 'none' : '';
+      if (hidden) return;
+      const running = !!state.timerEndAt;
+      const urgent = running && rem <= 10;
+      const color = urgent ? '#ff4d6d' : running ? '#f5c842' : state.timerPaused ? '#fda4af' : '#a1a1aa';
+      const label = running ? (rem === 0 ? '⏰ 마감 중' : urgent ? '🚨 곧 마감!' : '⏱️ 남은 시간') : state.timerPaused ? '⏸ 일시정지' : '⏳ 시작 대기';
+      const text = formatTime(rem);
+      const badge = document.getElementById('timer-badge');
+      const labelEl = document.getElementById('timer-label');
+      const progress = document.getElementById('timer-progress');
+      const labelText = `${state.round}R ${label}`;
+      if (badge.textContent !== text) badge.textContent = text;
+      if (labelEl.textContent !== labelText) labelEl.textContent = labelText;
+      badge.style.color = labelEl.style.color = bar.style.borderColor = progress.style.background = color;
+      bar.style.background = urgent ? 'rgba(225,29,72,.22)' : '#121216';
+      progress.style.width = `${Math.min(100, (rem / (state.timerDuration || 90)) * 100)}%`;
+    }
+
     function startTimerLoop() {
       if (window._timerInterval) clearInterval(window._timerInterval);
       window._timerInterval = setInterval(() => {
         const rem = getRemainingSec();
         const formatted = `⏱️ ${formatTime(rem)}`;
-        const badge = document.getElementById('timer-badge');
-        if (badge) {
-          badge.textContent = formatted;
-          badge.classList.toggle('hidden', !state.timerEndAt && rem === state.timerDuration);
-        }
+        renderBigTimer(rem);
         const adminTimer = document.getElementById('admin-timer-text');
         if (adminTimer) {
           adminTimer.textContent = formatted;
