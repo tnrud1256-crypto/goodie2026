@@ -138,7 +138,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v12';
+    const APP_VERSION = 'v13';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -663,7 +663,7 @@
         make: (self, other) => {
           const t = Math.random() < 0.7 ? self : other;
           const v = pick([100, 200, 300]) * pick([1, -1, -1]);
-          return { m: { target: t.id, per: v }, own: true, tokens: [M(`${t.name}의`), M('보유 총량이'), T('늘어난 만큼 1주당'), M(won(v).text + ','), T('줄어든 만큼 1주당'), M(won(-v).text)] };
+          return { m: { target: t.id, per: v }, own: true, tokens: [M(`${t.name}의`), M('보유 총량이'), M('늘어난 만큼'), T('1주당'), M(won(v).text + ','), M('줄어든 만큼'), T('1주당'), M(won(-v).text)] };
         },
         move: (m, id, d) => d.net[m.target] * m.per
       },
@@ -672,7 +672,7 @@
         make: (self, other, n) => {
           const t = Math.random() < 0.6 ? self : other;
           const lo = Math.max(1, Math.round(n * pick([0.5, 1, 1.5]))), hi = lo + Math.max(2, Math.round(n * pick([1, 1.5, 2])));
-          return { m: { target: t.id, lo, hi }, tokens: [M(`${t.name}의`), T('보유 총량이'), M(`${lo}주`), T('이상'), M(`${hi}주`), T('이하이면')] };
+          return { m: { target: t.id, lo, hi }, tokens: [M(`${t.name}의`), M('보유 총량이'), M(`${lo}주`), T('이상'), M(`${hi}주`), T('이하이면')] };
         },
         test: (m, id, d) => d.hold[m.target] >= m.lo && d.hold[m.target] <= m.hi
       },
@@ -680,7 +680,7 @@
         social: true,
         make: (self, other) => {
           const w = pick(['매수량', '매도량']);
-          return { m: { other: other.id, w }, tokens: [T(`${self.name}의`), M(`${w}이`), M(`${other.name}보다`), T('많으면')] };
+          return { m: { other: other.id, w }, tokens: [M(`${self.name}의`), M(`${w}이`), M(`${other.name}보다`), M('많으면')] };
         },
         test: (m, id, d) => m.w === '매수량' ? d.buy[id] > d.buy[m.other] : d.sell[id] > d.sell[m.other]
       },
@@ -688,7 +688,7 @@
         social: true,
         make: (self, other) => {
           const t = Math.random() < 0.5 ? self : other, dir = pick(['많으면', '적으면']);
-          return { m: { target: t.id, dir }, tokens: [M(`${t.name}의`), M('매수량이'), T('매도량보다'), M(dir)] };
+          return { m: { target: t.id, dir }, tokens: [M(`${t.name}의`), M('매수량이'), M('매도량보다'), M(dir)] };
         },
         test: (m, id, d) => m.dir === '많으면' ? d.buy[m.target] > d.sell[m.target] : d.buy[m.target] < d.sell[m.target]
       },
@@ -696,7 +696,7 @@
         social: true,
         make: (self, other, n) => {
           const t = Math.random() < 0.6 ? self : other, k = Math.max(1, Math.round(n * pick([0.4, 0.55, 0.7])));
-          return { m: { target: t.id, k }, tokens: [M(`${t.name}의`), T('주식을 가진 사람이'), M(`${k}명`), T('이상이면')] };
+          return { m: { target: t.id, k }, tokens: [M(`${t.name}의`), M('주식을'), M('가진 사람이'), M(`${k}명`), T('이상이면')] };
         },
         test: (m, id, d) => d.holders[m.target] >= m.k
       },
@@ -704,28 +704,28 @@
       otherMove: {
         make: (self, other) => {
           const dir = pick(['올랐으면', '올랐으면', '내렸으면']);
-          return { m: { other: other.id, dir }, tokens: [T('지난 라운드에'), M(`${other.name}의`), T('가격이'), M(dir)] };
+          return { m: { other: other.id, dir }, tokens: [M('지난 라운드에'), M(`${other.name}의`), M('가격이'), M(dir)] };
         },
         test: (m, id, d) => m.dir === '올랐으면' ? d.lastMove[m.other] > 0 : d.lastMove[m.other] < 0
       },
       marketCount: {
         make: () => {
           const k = pick([2, 3, 3, 4]), dir = pick(['상승했으면', '하락했으면']);
-          return { m: { k, dir }, tokens: [T('지난 라운드에'), M(`${k}개`), T('이상의'), M('주식이'), M(dir)] };
+          return { m: { k, dir }, tokens: [M('지난 라운드에'), M(`${k}개`), T('이상의'), M('주식이'), M(dir)] };
         },
         test: (m, id, d) => Object.values(d.lastMove).filter(v => m.dir === '상승했으면' ? v > 0 : v < 0).length >= m.k
       },
       priceRank: {
         make: () => {
           const k = pick([2, 3]), dir = pick(['비싼', '싼']);
-          return { m: { k, dir }, tokens: [M('현재 가격이'), T('가장'), M(dir), M(`${k}개`), T('기업 안에 들면')] };
+          return { m: { k, dir }, tokens: [M('현재 가격이'), M('가장'), M(dir), M(`${k}개`), T('기업 안에 들면')] };
         },
         test: (m, id, d) => Object.values(d.price).filter(v => m.dir === '비싼' ? v > d.price[id] : v < d.price[id]).length < m.k
       },
       roundNumber: {
         make: () => {
           const k = pick([2, 3, 4]);
-          return { m: { k }, tokens: [M('라운드'), T('숫자가'), M(`${k}의`), T('배수이면')] };
+          return { m: { k }, tokens: [M('라운드'), M('숫자가'), M(`${k}의`), M('배수이면')] };
         },
         test: (m, id, d) => d.round % m.k === 0
       },
@@ -733,9 +733,9 @@
         make: () => {
           const seq = pick(['상상하', '상하하', '상하상하하', '하상상', '상상하하', '하하상상상']).split('');
           const v = pick([700, 1000, 1300]);
-          const tokens = [T('주가가')];
+          const tokens = [M('주가가')];
           seq.forEach(c => tokens.push(M(c === '상' ? '상승' : '하락')));
-          return { m: { seq, v }, own: true, tokens: [...tokens, T('순서를 반복하며'), M(`${v}원씩`), T('움직인다')] };
+          return { m: { seq, v }, own: true, tokens: [...tokens, T('순서를'), M('반복하며'), M(`${v}원씩`), T('움직인다')] };
         },
         move: (m, id, d) => (m.seq[(d.round - 1) % m.seq.length] === '상' ? 1 : -1) * m.v
       }
