@@ -117,15 +117,44 @@
       timerDuration: 90,
       timerEndAt: null,
       timerRemaining: 90,
+      gameId: null,      // 새 게임마다 바뀌는 번호 (지난 게임 주문이 섞이는 것을 방지)
+      rumorVer: 0,       // 규칙표를 새로 뽑을 때마다 증가
+      nameEpoch: 0,      // 전체 초기화 때 바뀜 → 각 휴대폰에 저장된 이름도 무효화
+      finished: false,
       updatedAt: 0
     };
 
+    const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim();
+
     window._syncPush = () => {};
+    window._beforeSettle = null;   // 마감 직전 최신 주문을 DB에서 받아오는 함수 (클라우드 연결 시 설정)
+    window._clearOrders = () => {};
     window._isCloudReady = false;
+    window._ready = false;         // 최초 상태 불러오기가 끝났는지
+    window._mySeq = 0;             // 내 주문 순번 (0 = 이번 라운드에 아직 변경 없음)
+    window._orderSeq = {};         // 관리자: 플레이어별로 마지막에 반영한 순번
+    window._settling = false;
+    window._shownResultGame = null;
     window._timerInterval = null;
-    window._autoSettledRound = null;
     window._localChannel = null;
-    window._isApplyingLocal = false;
+
+    function isPlayer() { return /^p[1-7]$/.test(state.lockedRole || ''); }
+    function isAdmin() { return state.lockedRole === 'ADMIN'; }
+
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function clone(v) { return JSON.parse(JSON.stringify(v)); }
+
+    // 최초 상태를 불러오기 전에 누른 버튼이 진행 중인 게임을 덮어쓰지 않도록 차단
+    function adminNotReady() {
+      if (isAdmin() && !window._ready) {
+        showToast('서버에서 게임 상태를 불러오는 중입니다. 잠시만요!', 'gold');
+        return true;
+      }
+      return false;
+    }
 
     function getMyNameKey(role) {
       return `goodie_player_name_${role}`;
@@ -135,6 +164,7 @@
       try {
         if (role && /^p[1-7]$/.test(role) && name) {
           localStorage.setItem(getMyNameKey(role), name);
+          localStorage.setItem(getMyNameKey(role) + '_epoch', String(state.nameEpoch || 0));
         }
       } catch (e) {}
     }
@@ -142,6 +172,9 @@
     function loadMyNameLocal(role) {
       try {
         if (role && /^p[1-7]$/.test(role)) {
+          // 저장 이후 관리자가 전체 초기화를 했다면 옛 이름은 사용하지 않음
+          const epoch = localStorage.getItem(getMyNameKey(role) + '_epoch') || '0';
+          if (epoch !== String(state.nameEpoch || 0)) return '';
           return localStorage.getItem(getMyNameKey(role)) || '';
         }
       } catch (e) {}
@@ -152,6 +185,7 @@
       try {
         for (let i = 1; i <= 7; i++) {
           localStorage.removeItem(getMyNameKey(`p${i}`));
+          localStorage.removeItem(getMyNameKey(`p${i}`) + '_epoch');
         }
       } catch (e) {}
     }
@@ -162,6 +196,12 @@
       if (mode === 'cloud') {
         el.textContent = '🟢 실시간';
         el.className = 'px-2 py-1 rounded-lg bg-emerald/20 border border-emerald text-emerald text-[10px] font-bold';
+      } else if (mode === 'error') {
+        el.textContent = '🔴 연결 오류';
+        el.className = 'px-2 py-1 rounded-lg bg-crimson/20 border border-crimson text-rose-200 text-[10px] font-bold';
+      } else if (mode === 'test') {
+        el.textContent = '🧪 혼자 테스트';
+        el.className = 'px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-300 text-[10px] font-bold';
       } else if (mode === 'local') {
         el.textContent = '🟡 탭 연동';
         el.className = 'px-2 py-1 rounded-lg bg-amber-500/20 border border-gold text-gold text-[10px] font-bold';
@@ -171,21 +211,126 @@
       }
     }
 
+    // ===== 동기화 핵심 =====
+    // 관리자 = 게임 전체 상태의 주인 / 플레이어 = 자기 이름·현금·보유주식·코인·공개칸의 주인
     function applyRemoteState(data) {
       if (!data || !Array.isArray(data.rumors) || data.rumors.length === 0) return;
-      const keepViewer = state.viewerId;
-      const keepLocked = state.lockedRole;
-      const keepAdminShow = state.adminShowRules;
-      Object.assign(state, data);
-      state.viewerId = keepViewer;
-      state.lockedRole = keepLocked;
-      state.adminShowRules = keepAdminShow;
-      if (state.round >= state.maxRounds && state.timerRemaining === 0 && !state.timerEndAt) {
-        render();
-        openResultModal();
+      const { viewerId, lockedRole, adminShowRules } = state;
+      Object.assign(state, clone(data), { viewerId, lockedRole, adminShowRules });
+    }
+
+    function getMyOrder() {
+      const role = state.lockedRole;
+      const me = getPlayer(role);
+      return clone({
+        gameId: state.gameId,
+        round: state.round,
+        rumorVer: state.rumorVer,
+        seq: window._mySeq,
+        name: me.name,
+        submitted: !!state.submitted[role],
+        cash: state.cash[role],
+        portfolio: state.portfolios[role],
+        coins: me.coins,
+        revealed: state.revealedCells[role] || [],
+        trades: state.myRoundTrades[role] || {}
+      });
+    }
+
+    function applyOrder(role, o) {
+      const pl = getPlayer(role);
+      if (typeof o.cash === 'number') state.cash[role] = o.cash;
+      if (o.portfolio) state.portfolios[role] = clone(o.portfolio);
+      if (o.trades) state.myRoundTrades[role] = clone(o.trades);
+      if (typeof o.coins === 'number') pl.coins = o.coins;
+      if (Array.isArray(o.revealed) && o.rumorVer === state.rumorVer) state.revealedCells[role] = o.revealed.slice();
+      if (o.name) pl.name = o.name;
+      state.submitted[role] = !!o.submitted;
+    }
+
+    function myOrderKey() { return `goodie_order_${ROOM_CODE}_${state.lockedRole}`; }
+
+    // 새로고침 후 이번 라운드의 내 거래 내역 복구 (휴대폰 저장본 또는 DB 저장본 중 최신)
+    function restoreMyOrder(o) {
+      if (!o || !isPlayer() || state.finished) return false;
+      if (o.gameId !== state.gameId || o.round !== state.round || !(o.seq > window._mySeq)) return false;
+      applyOrder(state.lockedRole, o);
+      window._mySeq = o.seq;
+      return true;
+    }
+
+    // 이름은 라운드가 바뀌어도 휴대폰에 저장된 것이 우선. 관리자 쪽과 다르면 다시 전송
+    function reconcileMyName(roomName) {
+      const saved = loadMyNameLocal(state.lockedRole);
+      if (!saved) return;
+      getPlayer(state.lockedRole).name = saved;
+      if (saved !== roomName) pushState();
+    }
+
+    // 관리자가 저장한 방 상태 수신 (DB·탭 공통)
+    function receiveRoom(data) {
+      if (!data || !data.gameId || !Array.isArray(data.rumors) || data.rumors.length === 0) return false;
+      if (!(data.updatedAt > state.updatedAt)) return false;
+      const prev = { gameId: state.gameId, round: state.round, started: state.updatedAt > 0 };
+      const sameGame = data.gameId === state.gameId;
+      const sameRound = sameGame && data.round === state.round && !data.finished;
+
+      if (isPlayer()) {
+        const role = state.lockedRole;
+        const keep = sameRound && window._mySeq > 0 ? getMyOrder() : null;
+        applyRemoteState(data);
+        const roomName = getPlayer(role).name;
+        if (keep) {
+          applyOrder(role, keep);
+        } else {
+          window._mySeq = 0;
+          try { restoreMyOrder(JSON.parse(localStorage.getItem(myOrderKey()) || 'null')); } catch (e) {}
+        }
+        reconcileMyName(roomName);
+        if (prev.started && !sameGame) {
+          closeResultModal();
+          showToast(`🎮 새 게임(${state.mode === 'PRACTICE' ? '연습 1R' : '본게임 20R'})이 시작되었습니다!`, 'emerald');
+        } else if (prev.started && data.round !== prev.round) {
+          const opened = (state.publicRevealedCells || []).length;
+          showToast(opened ? `📢 ${state.round}R 시작! 공통 빈칸 ${opened}개가 열렸습니다.` : `🔔 ${prev.round}R 마감! ${state.round}R이 시작되었습니다.`, 'emerald');
+        }
       } else {
-        render();
+        applyRemoteState(data);
+        window._orderSeq = {};
+        if (!sameGame) closeResultModal();
       }
+      render();
+      if (state.finished && window._shownResultGame !== state.gameId) openResultModal();
+      return true;
+    }
+
+    // 관리자: 플레이어 한 명의 주문 반영
+    function mergeOrder(role, o) {
+      if (!isAdmin() || !/^p[1-7]$/.test(role) || !o) return;
+      if (o.gameId !== state.gameId || o.round !== state.round) return;   // 지난 게임·지난 라운드 주문 무시
+      if (!(o.seq > (window._orderSeq[role] || 0))) return;
+      window._orderSeq[role] = o.seq;
+      const pl = getPlayer(role);
+      const nameChanged = !!o.name && o.name !== pl.name;
+      if (state.finished) {
+        if (o.name) pl.name = o.name;   // 정산이 끝난 뒤에는 이름만 반영
+      } else {
+        applyOrder(role, o);
+      }
+      if (nameChanged) pushState();
+      render();
+    }
+
+    // 저장된 방이 없을 때 관리자가 첫 상태를 만들어 올림
+    function markReady() {
+      if (window._ready) return;
+      window._ready = true;
+      if (isAdmin() && !state.updatedAt) {
+        // 서버에 저장된 게임이 나중에라도 확인되면 그쪽이 우선하도록 가장 오래된 시각으로 표시
+        state.updatedAt = 1;
+        postLocal({ type: 'ROOM', payload: getSyncPayload() });
+      }
+      render();
     }
 
     function getSyncPayload() {
@@ -208,34 +353,43 @@
         timerDuration: state.timerDuration,
         timerEndAt: state.timerEndAt,
         timerRemaining: state.timerRemaining,
-        updatedAt: Date.now()
+        gameId: state.gameId,
+        rumorVer: state.rumorVer,
+        nameEpoch: state.nameEpoch,
+        finished: state.finished,
+        updatedAt: state.updatedAt
       };
     }
 
+    // 같은 브라우저 탭끼리의 연동 (DB와 같은 규칙으로 병합)
     function initLocalTabSync() {
+      if (!state.lockedRole) { updateSyncBadge('test'); return; }
       if (typeof BroadcastChannel === 'undefined') return;
       try {
-        window._localChannel = new BroadcastChannel('goodie_stock_exchange_sync_v1');
+        window._localChannel = new BroadcastChannel(`goodie_stock_exchange_sync_v2_${ROOM_CODE}`);
         if (!window._isCloudReady) updateSyncBadge('local');
 
         window._localChannel.onmessage = (ev) => {
           const msg = ev.data;
           if (!msg || !msg.type) return;
           if (msg.type === 'REQUEST_STATE') {
-            if (!state.lockedRole || state.lockedRole === 'ADMIN') {
-              window._localChannel.postMessage({ type: 'SYNC_STATE', payload: getSyncPayload() });
-            }
-          } else if (msg.type === 'SYNC_STATE' && msg.payload) {
-            window._isApplyingLocal = true;
-            applyRemoteState(msg.payload);
-            setTimeout(() => { window._isApplyingLocal = false; }, 30);
+            if (isAdmin() && window._ready) postLocal({ type: 'ROOM', payload: getSyncPayload() });
+            if (isPlayer() && window._mySeq > 0) postLocal({ type: 'ORDER', role: state.lockedRole, payload: getMyOrder() });
+          } else if (msg.type === 'ROOM') {
+            receiveRoom(msg.payload);
+          } else if (msg.type === 'ORDER') {
+            mergeOrder(msg.role, msg.payload);
           }
         };
 
-        window._localChannel.postMessage({ type: 'REQUEST_STATE' });
+        postLocal({ type: 'REQUEST_STATE' });
       } catch (e) {
         console.error('Local tab sync error:', e);
       }
+    }
+
+    function postLocal(msg) {
+      try { if (window._localChannel) window._localChannel.postMessage(msg); } catch (e) {}
     }
 
     function showToast(msg, color = 'gold') {
@@ -352,7 +506,13 @@
       return list;
     }
 
-    function startNewGame(mode, silent = false) {
+    function startNewGame(mode, silent = false, resetNames = false) {
+      if (!silent && (isPlayer() || adminNotReady())) return;
+      const keepNames = {};
+      state.players.forEach(p => { keepNames[p.id] = p.name; });
+      state.gameId = isPlayer() ? null : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      state.rumorVer = 0;
+      state.finished = false;
       state.mode = mode;
       state.round = 1;
       state.maxRounds = mode === 'PRACTICE' ? 1 : 20;
@@ -367,6 +527,7 @@
         state.roundVolume[s.id] = 0;
       });
       state.players = JSON.parse(JSON.stringify(DEFAULT_PLAYERS));
+      if (!resetNames) state.players.forEach(p => { p.name = keepNames[p.id] || p.name; });
       state.cash = {};
       state.portfolios = {};
       state.revealedCells = {};
@@ -387,9 +548,10 @@
       state.rumors = generateRandomRumors(state.maxRounds);
       state.timerEndAt = null;
       state.timerRemaining = state.timerDuration;
-      window._autoSettledRound = null;
+      window._orderSeq = {};
       closeResultModal();
       if (!silent) {
+        window._clearOrders();
         showToast(mode === 'PRACTICE' ? '🧪 연습 게임(1R)이 시작되었습니다.' : '🔥 본 게임(20R)이 시작되었습니다!', 'emerald');
         pushState();
       }
@@ -397,15 +559,19 @@
     }
 
     function fullResetGame() {
+      if (isPlayer() || adminNotReady()) return;
       clearAllSavedNames();
-      state.players = JSON.parse(JSON.stringify(DEFAULT_PLAYERS));
-      startNewGame(state.mode, true);
+      state.nameEpoch = Date.now();   // 각 휴대폰에 저장된 이름까지 무효화
+      startNewGame(state.mode, true, true);
+      window._clearOrders();          // DB의 지난 주문 기록 삭제
       showToast('🔄 모든 참가자 이름(멤버 1~7)과 게임 상태가 초기화되었습니다.', 'emerald');
       pushState();
       render();
     }
 
     function rerollCurrentRumor() {
+      if (adminNotReady() || state.finished || window._settling) return;
+      state.rumorVer += 1;
       const next = generateRandomRumors(1)[0];
       state.rumors[state.round - 1] = next;
       state.revealedCells = {};
@@ -438,8 +604,8 @@
             <h3 class="text-sm font-black text-gold">✏️ 내 이름 변경</h3>
             <button onclick="closeResultModal()" class="text-zinc-400 font-bold text-sm">✕</button>
           </div>
-          <input id="rename-input" type="text" maxlength="12" value="${me.name}" placeholder="새 이름을 입력하세요"
-            onkeydown="if(event.key==='Enter') saveMyName()"
+          <input id="rename-input" type="text" maxlength="12" value="${esc(me.name)}" placeholder="새 이름을 입력하세요"
+            onkeydown="if(event.key==='Enter' && !event.isComposing) saveMyName()"
             class="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-700 focus:border-gold text-sm font-bold text-white outline-none" />
           <div class="grid grid-cols-2 gap-2">
             <button onclick="closeResultModal()" class="py-2 rounded-xl bg-zinc-800 text-zinc-200 font-bold text-xs">취소</button>
@@ -467,12 +633,23 @@
       me.name = next.slice(0, 12);
       saveMyNameLocal(me.id, me.name);
       closeResultModal();
-      showToast(`이름이 "${me.name}"(으)로 변경되었습니다.`, 'emerald');
+      showToast(`이름이 "${esc(me.name)}"(으)로 변경되었습니다.`, 'emerald');
       pushState();
       render();
     }
 
+    // 게임 종료 후, 또는 타이머가 끝나 마감 처리 중일 때는 거래·공개 차단
+    function playBlocked() {
+      if (state.finished) { showToast('게임이 종료되었습니다.', 'crimson'); return true; }
+      if (window._settling || (state.timerEndAt && getRemainingSec() === 0)) {
+        showToast('⏰ 장 마감 처리 중입니다.', 'crimson');
+        return true;
+      }
+      return false;
+    }
+
     function trade(stockId, delta) {
+      if (playBlocked()) return;
       const me = getPlayer(state.viewerId);
       const price = state.prices[stockId] || 10000;
       const pf = state.portfolios[me.id];
@@ -500,6 +677,7 @@
     }
 
     function revealRandomCell() {
+      if (playBlocked()) return;
       const me = getPlayer(state.viewerId);
       if ((me.coins || 0) < 1) {
         showToast('굳이코인이 부족합니다!', 'crimson');
@@ -530,7 +708,7 @@
     }
 
     function revealCell(rIdx, tIdx) {
-      if (state.viewerId === 'ADMIN') return;
+      if (state.viewerId === 'ADMIN' || playBlocked()) return;
       const me = getPlayer(state.viewerId);
       const key = `${rIdx}-${tIdx}`;
       const mine = state.revealedCells[me.id] || [];
@@ -572,17 +750,48 @@
     }
 
     function confirmOrder() {
+      if (playBlocked()) return;
       const me = getPlayer(state.viewerId);
       state.submitted[me.id] = true;
-      showToast(`${me.name}님의 ${state.round}R 주문이 확정되었습니다.`, 'emerald');
+      showToast(`${esc(me.name)}님의 ${state.round}R 주문이 확정되었습니다.`, 'emerald');
       pushState();
       render();
     }
 
-    function settleRound() {
+    async function settleRound() {
+      if (isPlayer() || adminNotReady() || window._settling) return;
+      if (state.finished) { showToast('게임이 종료되었습니다. 새 게임을 시작해 주세요.', 'gold'); return; }
+      const gameId = state.gameId, round = state.round;
+      window._settling = true;
+      try {
+        // 마감 직전에 모든 플레이어의 최신 주문을 받아온 뒤 정산
+        if (window._beforeSettle && !(await window._beforeSettle())) {
+          showToast('⚠️ 주문을 불러오지 못해 마감을 미뤘습니다. 인터넷 연결을 확인해 주세요.', 'crimson');
+          return;
+        }
+        // 그 사이 다른 관리자 창에서 이미 마감했거나 새 게임을 시작한 경우 중복 정산 방지
+        if (state.gameId !== gameId || state.round !== round || state.finished) return;
+        doSettleRound();
+      } finally {
+        window._settling = false;
+      }
+    }
+
+    function doSettleRound() {
       const roundRules = state.rumors[state.round - 1] || [];
       const oldPrices = { ...state.prices };
-      STOCKS.forEach(s => { state.prevPrices[s.id] = oldPrices[s.id]; });
+      // 직전 라운드 가격 (정산 도중 history가 바뀌므로 먼저 떠 둠)
+      const beforePrices = {};
+      STOCKS.forEach(s => {
+        const hist = state.history[s.id] || [];
+        beforePrices[s.id] = hist.length >= 2 ? hist[hist.length - 2] : oldPrices[s.id];
+        state.prevPrices[s.id] = oldPrices[s.id];
+        // 거래량 = 7명 전원의 이번 라운드 매수+매도 합계
+        state.roundVolume[s.id] = state.players.reduce((sum, p) => {
+          const t = (state.myRoundTrades[p.id] || {})[s.id] || {};
+          return sum + (t.buy || 0) + (t.sell || 0);
+        }, 0);
+      });
 
       // 보유자 수 계산
       const holderCounts = {};
@@ -608,9 +817,7 @@
         } else if (m.type === 3) {
           hit = m.rank === '높은' ? oldPrices[rule.stockId] === maxPrice : oldPrices[rule.stockId] === minPrice;
         } else {
-          const prevOther = state.prevPrices[m.otherId] || oldPrices[m.otherId];
-          const hist = state.history[m.otherId] || [prevOther];
-          const before = hist.length >= 2 ? hist[hist.length - 2] : prevOther;
+          const before = beforePrices[m.otherId];
           hit = m.move === '상승' ? oldPrices[m.otherId] >= before : oldPrices[m.otherId] < before;
         }
         if (hit) {
@@ -625,6 +832,7 @@
       if (state.round >= state.maxRounds) {
         state.timerEndAt = null;
         state.timerRemaining = 0;
+        state.finished = true;
         pushState();
         render();
         openResultModal();
@@ -632,7 +840,6 @@
         state.round += 1;
         state.timerEndAt = null;
         state.timerRemaining = state.timerDuration;
-        window._autoSettledRound = null;
         state.revealedCells = {};
         state.publicRevealedCells = [];
         STOCKS.forEach(s => { state.roundVolume[s.id] = 0; });
@@ -651,15 +858,19 @@
       }
     }
 
+    // 내 변경사항 전송: 관리자는 방 전체, 플레이어는 자기 주문만, 역할 없는 테스트 화면은 전송 안 함
     function pushState() {
-      if (window._localChannel && !window._isApplyingLocal) {
-        try {
-          window._localChannel.postMessage({ type: 'SYNC_STATE', payload: getSyncPayload() });
-        } catch (e) {}
+      if (isPlayer()) {
+        window._mySeq = Math.max(Date.now(), window._mySeq + 1);
+        const order = getMyOrder();
+        try { localStorage.setItem(myOrderKey(), JSON.stringify(order)); } catch (e) {}
+        postLocal({ type: 'ORDER', role: state.lockedRole, payload: order });
+      } else {
+        state.updatedAt = Math.max(Date.now(), state.updatedAt + 1);
+        if (!isAdmin()) return;
+        postLocal({ type: 'ROOM', payload: getSyncPayload() });
       }
-      if (typeof window._syncPush === 'function') {
-        window._syncPush();
-      }
+      window._syncPush();
     }
 
     function renderMiniChart(stockId, color) {
@@ -690,6 +901,7 @@
     function openResultModal() {
       const el = document.getElementById('app-modal');
       if (!el) return;
+      window._shownResultGame = state.gameId;
       const ranked = state.players.map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
       el.innerHTML = `
         <div class="w-full max-w-sm rounded-2xl bg-surface border border-gold p-4 space-y-3 shadow-2xl">
@@ -703,15 +915,15 @@
                 <div class="flex items-center gap-2">
                   <span class="text-sm font-black ${i === 0 ? 'text-gold' : 'text-zinc-400'}">${i + 1}위</span>
                   <span class="text-lg">${r.p.avatar}</span>
-                  <span class="text-sm font-bold text-white">${r.p.name}</span>
+                  <span class="text-sm font-bold text-white">${esc(r.p.name)}</span>
                 </div>
                 <span class="text-sm font-black text-emerald">${r.total.toLocaleString()}원</span>
               </div>
             `).join('')}
           </div>
-          <div class="grid grid-cols-2 gap-2">
+          <div class="grid ${isPlayer() ? 'grid-cols-1' : 'grid-cols-2'} gap-2">
             <button onclick="closeResultModal()" class="py-2.5 rounded-xl bg-zinc-800 text-zinc-200 font-bold text-xs">창 닫기</button>
-            <button onclick="startNewGame(state.mode)" class="py-2.5 rounded-xl bg-gold text-obsidian font-black text-xs">다시 시작</button>
+            ${isPlayer() ? '' : '<button onclick="startNewGame(state.mode)" class="py-2.5 rounded-xl bg-gold text-obsidian font-black text-xs">다시 시작</button>'}
           </div>
         </div>
       `;
@@ -739,14 +951,14 @@
       const vBar = document.getElementById('viewer-bar');
       if (vBar) {
         if (state.lockedRole) {
-          const label = state.lockedRole === 'ADMIN' ? '👑 관리자 전용 화면' : `${getPlayer(state.lockedRole).avatar} ${getPlayer(state.lockedRole).name} 전용 화면`;
+          const label = state.lockedRole === 'ADMIN' ? '👑 관리자 전용 화면' : `${getPlayer(state.lockedRole).avatar} ${esc(getPlayer(state.lockedRole).name)} 전용 화면`;
           vBar.innerHTML = `<div class="px-2.5 py-1 rounded-lg bg-zinc-900 border border-gold/40 text-[11px] font-bold text-gold">🔒 ${label} (타인 열람 차단됨)</div>`;
         } else {
           vBar.innerHTML = `
             <button onclick="switchViewer('ADMIN')" class="px-2.5 py-1 rounded-lg text-[11px] font-black shrink-0 border ${state.viewerId === 'ADMIN' ? 'bg-purple-600 text-white border-purple-300' : 'bg-zinc-900 text-purple-300 border-purple-500/40'}">👑 관리자</button>
             ${state.players.map(p => `
               <button onclick="switchViewer('${p.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 border ${state.viewerId === p.id ? 'bg-gold text-obsidian border-gold' : 'bg-zinc-900 text-zinc-300 border-zinc-700'}">
-                ${p.avatar} ${p.name}
+                ${p.avatar} ${esc(p.name)}
               </button>
             `).join('')}
           `;
@@ -769,7 +981,7 @@
                   🔄 전체 초기화
                 </button>
                 <button onclick="settleRound()" class="px-3.5 py-2 rounded-xl bg-gold text-obsidian font-black text-xs">
-                  🔔 ${state.round}R 장 마감 ▶
+                  ${state.finished ? '🏁 게임 종료' : `🔔 ${state.round}R 장 마감 ▶`}
                 </button>
               </div>
             </div>
@@ -822,7 +1034,7 @@
                   <div class="flex items-center gap-2">
                     <span class="font-black text-zinc-500 w-5">${i + 1}</span>
                     <span class="text-base">${r.p.avatar}</span>
-                    <span class="font-bold text-white">${r.p.name}</span>
+                    <span class="font-bold text-white">${esc(r.p.name)}</span>
                     <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${state.submitted[r.p.id] ? 'bg-emerald/20 text-emerald' : 'bg-zinc-800 text-zinc-400'}">
                       ${state.submitted[r.p.id] ? '✅ 확정' : '⏳ 대기'}
                     </span>
@@ -839,6 +1051,17 @@
         return;
       }
 
+      // 관리자가 만든 게임을 아직 받지 못한 플레이어는 대기 화면 표시
+      if (isPlayer() && (!window._ready || !state.gameId)) {
+        document.getElementById('app-main').innerHTML = `
+          <div class="py-12 px-4 text-center rounded-2xl bg-card border border-gold/40 space-y-2">
+            <div class="text-3xl">⏳</div>
+            <div class="text-sm font-black text-white">${window._ready ? '관리자가 게임을 열기를 기다리는 중입니다' : '게임 상태를 불러오는 중입니다'}</div>
+            <div class="text-[11px] text-zinc-400">연결되면 자동으로 화면이 바뀝니다.</div>
+          </div>`;
+        return;
+      }
+
       const me = getPlayer(state.viewerId);
       const total = calcTotalAsset(me.id);
       const mineRevealed = state.revealedCells[me.id] || [];
@@ -851,7 +1074,7 @@
             <div class="w-11 h-11 rounded-full bg-zinc-800 border border-gold/60 flex items-center justify-center text-2xl">${me.avatar}</div>
             <div>
               <div class="flex items-center gap-1.5">
-                <div class="text-sm font-black text-white">${me.name}</div>
+                <div class="text-sm font-black text-white">${esc(me.name)}</div>
                 <button onclick="openRenameModal()" title="이름 변경" class="px-1.5 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 hover:border-gold text-[10px] font-bold text-zinc-300">✏️</button>
               </div>
               <div class="text-xs font-bold text-gold">🪙 굳이코인 ${me.coins}개</div>
@@ -960,6 +1183,7 @@
     }
 
     function setTimerDuration(sec) {
+      if (adminNotReady() || state.finished || window._settling) return;
       state.timerDuration = sec;
       state.timerEndAt = null;
       state.timerRemaining = sec;
@@ -968,6 +1192,7 @@
     }
 
     function toggleTimer() {
+      if (adminNotReady() || state.finished || window._settling) return;
       if (state.timerEndAt) {
         state.timerRemaining = getRemainingSec();
         state.timerEndAt = null;
@@ -994,17 +1219,18 @@
         if (adminTimer) {
           adminTimer.textContent = formatted;
         }
-        if (state.timerEndAt && rem === 0 && window._autoSettledRound !== state.round) {
-          window._autoSettledRound = state.round;
-          if (!state.lockedRole || state.lockedRole === 'ADMIN') {
-            showToast(`⏰ ${state.round}R 타이머 종료! 미확정 주문을 포함해 자동 마감합니다.`, 'gold');
-            settleRound();
-          }
+        // 종료 1.5초 뒤 마감 (마지막 순간의 주문이 도착할 시간), 실패하면 3초마다 재시도
+        if (!isPlayer() && !window._settling && !state.finished && state.timerEndAt
+            && Date.now() > state.timerEndAt + 1500 && Date.now() > (window._nextAutoSettle || 0)) {
+          window._nextAutoSettle = Date.now() + 3000;
+          showToast(`⏰ ${state.round}R 타이머 종료! 미확정 주문을 포함해 자동 마감합니다.`, 'gold');
+          settleRound();
         }
       }, 250);
     }
 
-    window.addEventListener('DOMContentLoaded', () => {
+    // 아래 동기화 모듈은 DOMContentLoaded보다 먼저 실행되므로, 역할 설정은 여기서 즉시 끝내야 함
+    (function initGame() {
       const params = new URLSearchParams(window.location.search);
       const roleParam = params.get('role');
       if (roleParam === 'admin') {
@@ -1017,173 +1243,180 @@
       startTimerLoop();
       // 초기 렌더링은 silent=true로 수행해 기존 방 상태를 덮어쓰지 않도록 보호
       startNewGame('PRACTICE', true);
-      if (state.lockedRole && /^p[1-7]$/.test(state.lockedRole)) {
-        const savedName = loadMyNameLocal(state.lockedRole);
-        if (savedName) {
-          const me = getPlayer(state.lockedRole);
-          if (me) me.name = savedName;
-        }
-      }
       initLocalTabSync();
-    });
+      if (!state.lockedRole) markReady();
+      // 서버 연결이 끝내 안 되면 같은 브라우저 탭 연동만으로 동작
+      setTimeout(() => { if (!window._isCloudReady) markReady(); }, 10000);
+    })();
   </script>
 
-  <!-- Supabase Realtime 외부 호스팅 실시간 동기화 (관리자=방 상태 / 플레이어=orders 분리 + 2초 자동 동기화) -->
+  <!-- Supabase Realtime 외부 호스팅 실시간 동기화 (관리자=방 상태 / 플레이어=orders 분리, 실시간 구독 + 2초 폴링) -->
   <script type="module">
     import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
     const SUPABASE_URL = "https://nyebvfnuwglkemtekeai.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_uFPywWyHJ_8JfDq7j5GIdQ_Wayq87rP";
 
-    async function initSupabaseSync() {
-      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
-      try {
-        const params = new URLSearchParams(window.location.search);
-        const roomCode = (params.get('room') || 'GOODIE1').toUpperCase().trim();
-        const isPlayer = state.lockedRole && /^p[1-7]$/.test(state.lockedRole);
-        const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
-        const pushToRoom = async () => {
-          // 관리자(또는 역할 잠금 없는 호스트)만 game_rooms 전체 상태를 저장
-          if (!isPlayer) {
-            const payload = getSyncPayload();
-            const { error } = await sb.from('game_rooms').upsert({
-              room_code: roomCode,
-              round: state.round,
-              phase: state.timerEndAt ? 'trading' : 'lobby',
-              round_end_at: state.timerEndAt ? new Date(state.timerEndAt).toISOString() : null,
-              state_json: payload,
-              updated_at: new Date().toISOString()
-            });
-            if (error) {
-              console.error('game_rooms upsert error:', error);
-              showToast('⚠️ DB 저장 실패: Supabase RLS/테이블 설정을 확인해 주세요.', 'crimson');
-            }
-            return;
-          }
-
-          // 플레이어(p1~p7)는 본인 주문(orders)만 저장해 방 상태를 덮어쓰지 않음
-          const role = state.viewerId;
-          const me = getPlayer(role);
-          const { error } = await sb.from('orders').upsert({
-            room_code: roomCode,
-            round: state.round,
-            role: role,
-            payload: {
-              name: me ? me.name : role,
-              submitted: !!state.submitted[role],
-              cash: state.cash[role] || 0,
-              portfolio: state.portfolios[role] || {},
-              coins: me ? me.coins : 0
-            },
-            submitted_at: new Date().toISOString()
-          }, { onConflict: 'room_code,round,role' });
-          if (error) {
-            console.error('orders upsert error:', error);
-            showToast('⚠️ 주문 전송 실패: Supabase 권한을 확인해 주세요.', 'crimson');
-          }
-        };
-
-        const pullLatestRoom = async () => {
-          const { data: room, error } = await sb
-            .from('game_rooms')
-            .select('state_json, updated_at')
-            .eq('room_code', roomCode)
-            .maybeSingle();
-          if (error || !room || !room.state_json) return;
-          const incoming = room.state_json;
-          if (!state.updatedAt || (incoming.updatedAt && incoming.updatedAt > state.updatedAt)) {
-            if (isPlayer) {
-              const myRole = state.viewerId;
-              const savedLocalName = loadMyNameLocal(myRole);
-              const myPrevName = savedLocalName || (getPlayer(myRole) || {}).name;
-              const myPrevCash = state.cash[myRole];
-              const myPrevPortfolio = state.portfolios[myRole];
-              const myPrevSubmitted = state.submitted[myRole];
-              const prevRound = state.round;
-              const prevMode = state.mode;
-
-              applyRemoteState(incoming);
-
-              // 같은 라운드·같은 모드에서는 내 로컬 거래/이름을 보호
-              if (state.round === prevRound && state.mode === prevMode) {
-                const me = getPlayer(myRole);
-                if (me && myPrevName) me.name = myPrevName;
-                if (typeof myPrevCash === 'number') state.cash[myRole] = myPrevCash;
-                if (myPrevPortfolio) state.portfolios[myRole] = myPrevPortfolio;
-                if (typeof myPrevSubmitted === 'boolean') state.submitted[myRole] = myPrevSubmitted;
-                render();
-              }
-            } else {
-              applyRemoteState(incoming);
-            }
-          }
-        };
-
-        const pullLatestOrdersForAdmin = async () => {
-          if (isPlayer) return;
-          const { data: orderRows, error } = await sb
-            .from('orders')
-            .select('*')
-            .eq('room_code', roomCode)
-            .eq('round', state.round);
-          if (error || !Array.isArray(orderRows) || orderRows.length === 0) return;
-
-          let changed = false;
-          let nameChanged = false;
-          orderRows.forEach((o) => {
-            if (!o.role || !o.payload) return;
-            if (state.submitted[o.role] !== !!o.payload.submitted) {
-              state.submitted[o.role] = !!o.payload.submitted;
-              changed = true;
-            }
-            if (typeof o.payload.cash === 'number' && state.cash[o.role] !== o.payload.cash) {
-              state.cash[o.role] = o.payload.cash;
-              changed = true;
-            }
-            if (o.payload.portfolio) {
-              state.portfolios[o.role] = o.payload.portfolio;
-              changed = true;
-            }
-            const pl = getPlayer(o.role);
-            if (pl) {
-              if (typeof o.payload.coins === 'number' && pl.coins !== o.payload.coins) {
-                pl.coins = o.payload.coins;
-                changed = true;
-              }
-              if (o.payload.name && pl.name !== o.payload.name) {
-                pl.name = o.payload.name;
-                changed = true;
-                nameChanged = true;
-              }
-            }
-          });
-          if (nameChanged) {
-            pushToRoom();
-          }
-          if (changed) {
-            render();
-          }
-        };
-
-        // 최초 1회 방 상태 불러오기
-        await pullLatestRoom();
-        await pullLatestOrdersForAdmin();
-        // 2) 휴대폰 절전/웹소켓 끊김 대비 2초 자동 동기화(폴링)
-        setInterval(() => {
-          if (isPlayer) {
-            pullLatestRoom();
-          } else {
-            pullLatestOrdersForAdmin();
-          }
-        }, 2000);
-
-        window._isCloudReady = true;
-        window._syncPush = pushToRoom;
-        if (typeof updateSyncBadge === 'function') updateSyncBadge('cloud');
-      } catch (e) {
-        console.error('Supabase sync error:', e);
+    // orders.id를 DB 시퀀스 대신 방·라운드·역할로 계산 (시퀀스 권한이 없어도 저장되도록)
+    function orderId(room, round, role) {
+      let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+      for (const ch of `${room}|${round}|${role}`) {
+        const c = ch.codePointAt(0);
+        h1 = Math.imul(h1 ^ c, 2654435761);
+        h2 = Math.imul(h2 ^ c, 1597334677);
       }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+    }
+
+    // 휴대폰 절전 후 응답이 영영 안 오는 요청을 8초에 끊음
+    function fetchWithTimeout(input, init = {}) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 8000);
+      return fetch(input, { ...init, signal: ctrl.signal }).finally(() => clearTimeout(t));
+    }
+
+    function initSupabaseSync() {
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+      if (!state.lockedRole) return;   // ?role= 없는 화면은 혼자 테스트용 (방 상태를 건드리지 않음)
+
+      const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: false },
+        global: { fetch: fetchWithTimeout }
+      });
+
+      let lastErrorToast = 0;
+      const check = (label, error) => {
+        if (!error) { updateSyncBadge('cloud'); return true; }
+        console.error(label, error);
+        updateSyncBadge('error');
+        if (Date.now() - lastErrorToast > 10000) {
+          lastErrorToast = Date.now();
+          showToast(`⚠️ ${label}: ${esc(String(error.code || error.message || '연결 오류').slice(0, 40))}`, 'crimson');
+        }
+        return false;
+      };
+
+      // --- 저장: 한 번에 하나씩, 실패하면 다음 주기에 재시도 ---
+      let dirty = false, needClear = false, pushing = null;
+      const pushOnce = async () => {
+        if (isAdmin()) {
+          if (needClear) {
+            const { error } = await sb.from('orders').delete().eq('room_code', ROOM_CODE);
+            if (!check('이전 주문 삭제 실패', error)) return false;
+            needClear = false;
+          }
+          const { error } = await sb.from('game_rooms').upsert({
+            room_code: ROOM_CODE,
+            round: state.round,
+            phase: state.finished ? 'finished' : state.timerEndAt ? 'trading' : 'lobby',
+            round_end_at: state.timerEndAt ? new Date(state.timerEndAt).toISOString() : null,
+            state_json: getSyncPayload(),
+            updated_at: new Date().toISOString()
+          }, { onConflict: 'room_code' });
+          return check('DB 저장 실패', error);
+        }
+        if (!state.gameId || !window._mySeq) return true;
+        const { error } = await sb.from('orders').upsert({
+          id: orderId(ROOM_CODE, state.round, state.lockedRole),
+          room_code: ROOM_CODE,
+          round: state.round,
+          role: state.lockedRole,
+          payload: getMyOrder(),
+          submitted_at: new Date().toISOString()
+        }, { onConflict: 'room_code,round,role' });
+        return check('주문 전송 실패', error);
+      };
+      const flush = () => {
+        if (!pushing && dirty) {
+          pushing = (async () => {
+            while (dirty) {
+              dirty = false;
+              if (!(await pushOnce().catch(e => check('전송 실패', e)))) { dirty = true; break; }
+            }
+          })().finally(() => { pushing = null; });
+        }
+        return pushing || Promise.resolve();
+      };
+
+      // --- 불러오기 (바뀐 경우에만 전체 데이터를 받음) ---
+      let lastRoomStamp = null;
+      const pullRoom = async () => {
+        let query = sb.from('game_rooms').select('state_json, updated_at').eq('room_code', ROOM_CODE);
+        if (lastRoomStamp) query = query.neq('updated_at', lastRoomStamp);
+        const { data, error } = await query.maybeSingle();
+        if (!check('게임 상태 불러오기 실패', error)) return false;
+        if (data) {
+          receiveRoom(data.state_json);
+          lastRoomStamp = data.updated_at;
+        }
+        return true;
+      };
+      const pullOrders = async () => {
+        if (!isAdmin()) return true;
+        const { data, error } = await sb.from('orders').select('role, payload')
+          .eq('room_code', ROOM_CODE).eq('round', state.round);
+        if (!check('주문 불러오기 실패', error)) return false;
+        (data || []).forEach(o => mergeOrder(o.role, o.payload));
+        return true;
+      };
+      const pullMyOrder = async () => {
+        if (!isPlayer() || !state.gameId) return true;
+        const { data, error } = await sb.from('orders').select('payload')
+          .eq('room_code', ROOM_CODE).eq('round', state.round).eq('role', state.lockedRole).maybeSingle();
+        if (!check('내 주문 불러오기 실패', error)) return false;
+        if (data) restoreMyOrder(data.payload);
+        return true;
+      };
+
+      let syncing = false, again = false, booted = false;
+      const syncNow = async () => {
+        if (syncing) { again = true; return; }
+        syncing = true;
+        try {
+          do {
+            again = false;
+            const ok = (await pullRoom()) && (await pullOrders());
+            if (ok && !booted && (await pullMyOrder())) {
+              booted = true;
+              markReady();
+              if (isAdmin() && state.updatedAt <= 1) pushState();  // 저장된 방이 없으면 새로 생성
+              if (isPlayer() && window._mySeq > 0) dirty = true;   // 전송 못 한 채 새로고침된 주문 재전송
+            }
+          } while (again);
+          if (booted) await flush();
+        } catch (e) {
+          check('동기화 오류', e);
+        } finally {
+          syncing = false;
+        }
+      };
+
+      window._isCloudReady = true;
+      window._syncPush = () => { dirty = true; if (booted) flush(); };
+      window._clearOrders = () => { needClear = true; };
+      window._beforeSettle = async () => {
+        try {
+          await flush();
+          return (await pullRoom()) && (await pullOrders());
+        } catch (e) {
+          return check('마감 준비 실패', e);
+        }
+      };
+
+      syncNow();
+      setInterval(syncNow, 2000);
+
+      // 실시간 구독: 변경 즉시 불러오기 (구독이 끊겨도 위 2초 폴링이 보완)
+      sb.channel(`goodie-${ROOM_CODE}-${state.lockedRole}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: isAdmin() ? 'orders' : 'game_rooms', filter: `room_code=eq.${ROOM_CODE}` }, () => syncNow())
+        .subscribe();
+
+      // 휴대폰 화면을 다시 켰을 때 바로 동기화
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
+      window.addEventListener('pageshow', syncNow);
+      window.addEventListener('online', syncNow);
     }
 
     initSupabaseSync();
