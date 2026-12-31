@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>굳이 거래소 </title>
+  <title>굳이 거래소 (굳이 증권가 독립 에디션)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
   <script>
@@ -139,7 +139,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v17';
+    const APP_VERSION = 'v18';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -636,6 +636,7 @@
 
     // ===== 주가 변동 폭 설정 (같은 규칙이 20라운드 반복되므로 효과가 계속 쌓임) =====
     const MAX_MOVE = 1500;    // 한 라운드에 움직일 수 있는 최대 금액 (±원)
+    const PER_SHARE_MAX = 3;  // '1주당' 규칙에서 계산하는 최대 주식 수
     const MIN_PRICE = 3000;   // 주가 하한
     const MAX_PRICE = 30000;  // 주가 상한
 
@@ -665,10 +666,17 @@
         social: true,
         make: (self, other) => {
           const t = Math.random() < 0.7 ? self : other;
-          const v = pick([100, 200, 300]) * pick([1, -1, -1]);
-          return { m: { target: t.id, per: v }, own: true, tokens: [M(`${t.name}의`), M('보유 총량이'), M('늘어난 만큼'), T('1주당'), M(won(v).text + ','), M('줄어든 만큼'), T('1주당'), M(won(-v).text)] };
+          // 늘 때와 줄 때의 금액을 항상 다르게 (예: 늘면 -300원, 줄면 +500원)
+          const a = pick([100, 200, 300, 400, 500]), b = pick([100, 200, 300, 400, 500].filter(x => x !== a));
+          const sign = pick([1, -1, -1]), v = a * sign, w = -b * sign;
+          return { m: { target: t.id, up: v, down: w }, own: true, tokens: [M(`${t.name}의`), M('보유 총량이'), M('늘어난 만큼'), T('1주당'), M(won(v).text + ','), M('줄어든 만큼'), T('1주당'), M(won(w).text)] };
         },
-        move: (m, id, d) => d.net[m.target] * m.per
+        // 많이 사고팔면 양쪽 모두 상한(±1,500원)에 걸려 금액 차이가 사라지므로 PER_SHARE_MAX주까지만 계산
+        move: (m, id, d) => {
+          const net = d.net[m.target];
+          if (m.up === undefined) return net * m.per;   // 예전 버전에서 저장된 게임
+          return Math.min(Math.abs(net), PER_SHARE_MAX) * (net > 0 ? m.up : m.down);
+        }
       },
       holdRange: {
         social: true,
@@ -1768,7 +1776,7 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <div class="text-xs font-black text-purple-200">🔮 기업별 주가 변동 규칙표 <span class="text-[10px] font-bold text-purple-300/80">(마지막 라운드까지 동일)</span></div>
-              <div class="text-[10px] text-purple-300/80">원하는 보라색 □ 칸을 클릭하면 코인 1개로 공개됩니다.<br>주가는 한 라운드에 최대 ±${MAX_MOVE.toLocaleString()}원, ${MIN_PRICE.toLocaleString()}~${MAX_PRICE.toLocaleString()}원 사이에서 움직입니다.</div>
+              <div class="text-[10px] text-purple-300/80">원하는 보라색 □ 칸을 클릭하면 코인 1개로 공개됩니다.<br>주가는 한 라운드에 최대 ±${MAX_MOVE.toLocaleString()}원, ${MIN_PRICE.toLocaleString()}~${MAX_PRICE.toLocaleString()}원 사이에서 움직입니다.<br>'1주당' 규칙은 ${PER_SHARE_MAX}주까지만 계산합니다.</div>
             </div>
             <button onclick="revealRandomCell()" class="px-2.5 py-1.5 rounded-xl bg-purple-600 text-white text-[10px] font-black shrink-0">🔓 빈칸 1개 공개 (🪙1)</button>
           </div>
