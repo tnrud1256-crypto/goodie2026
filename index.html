@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>굳이 거래소 (굳이 증권가 독립 에디션)</title>
+  <title>굳이 거래소 </title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
   <script>
@@ -121,6 +121,7 @@
       revealedCells: {},
       publicRevealedCells: [],
       adminShowRules: false,
+      adminShowAssets: false,   // TV 공유 대비: 새로고침해도 항상 숨긴 상태로 시작
       lockedRole: null,
       timerDuration: 90,
       timerEndAt: null,
@@ -139,7 +140,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v18';
+    const APP_VERSION = 'v19';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -996,6 +997,11 @@
       render();
     }
 
+    function toggleAdminShowAssets() {
+      state.adminShowAssets = !state.adminShowAssets;
+      render();
+    }
+
     function toggleAdminShowRules() {
       state.adminShowRules = !state.adminShowRules;
       render();
@@ -1592,6 +1598,7 @@
       const roundRules = state.rumors[0] || [];
 
       if (state.viewerId === 'ADMIN') {
+        const showAssets = state.adminShowAssets || state.finished;   // 게임이 끝나면 결과 공개
         const ranked = activePlayers().map(p => ({ p, total: calcTotalAsset(p.id) })).sort((a, b) => b.total - a.total);
         document.getElementById('app-main').innerHTML = `
           <div class="p-3.5 rounded-2xl bg-purple-950/40 border border-purple-400/50 space-y-2.5">
@@ -1659,25 +1666,26 @@
 
           <div class="p-3 rounded-2xl bg-card border border-zinc-800 space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <div class="text-xs font-black text-white">👥 참가자 ${ranked.length}/7명 자산 현황</div>
-              ${isAdmin() ? `<div class="flex items-center gap-1.5 shrink-0">
+              <div class="text-xs font-black text-white">👥 참가자 ${ranked.length}/7명${showAssets ? ' 자산 현황' : ''}</div>
+              ${isAdmin() ? `<div class="flex flex-wrap justify-end items-center gap-1.5">
+                <button onclick="toggleAdminShowAssets()" class="px-2.5 py-1 rounded-lg bg-purple-600 text-white text-[10px] font-black" style="${state.finished ? 'display:none' : ''}">${showAssets ? '🙈 자산 숨기기' : '👁️ 자산 보기'}</button>
                 <button onclick="copyInvite()" class="px-2.5 py-1 rounded-lg bg-gold text-obsidian text-[10px] font-black">🔗 초대 링크 복사</button>
                 <button onclick="toggleJoinLock()" class="px-2.5 py-1 rounded-lg border text-[10px] font-black ${state.joinLocked ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-emerald/20 border-emerald text-emerald'}">${state.joinLocked ? '🔒 입장 마감됨' : '🔓 입장 받는 중'}</button>
               </div>` : ''}
             </div>
             <div class="space-y-1.5">
               ${ranked.length ? '' : `<div class="py-4 text-center rounded-xl bg-zinc-950 border border-dashed border-zinc-700 text-[11px] text-zinc-400">아직 입장한 사람이 없습니다. 초대 링크를 보내 주세요.</div>`}
-              ${ranked.map((r, i) => `
+              ${(showAssets ? ranked : activePlayers().map(p => ({ p }))).map((r, i) => `
                 <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
                   <div class="flex items-center gap-2">
                     <span class="font-black text-zinc-500 w-5">${i + 1}</span>
                     <span class="text-base">${r.p.avatar}</span>
                     <span class="font-bold text-white">${esc(r.p.name)}</span>
                   </div>
-                  <div class="text-right ml-auto">
+                  ${showAssets ? `<div class="text-right ml-auto">
                     <div class="font-black text-emerald">${r.total.toLocaleString()}원</div>
                     <div class="text-[10px] text-zinc-400">현금 ${(state.cash[r.p.id] || 0).toLocaleString()} · 🪙${r.p.coins}</div>
-                  </div>
+                  </div>` : '<div class="ml-auto"></div>'}
                   ${isAdmin() ? `<button onclick="askKick('${r.p.id}')" class="ml-2 px-2 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/60 text-rose-300 text-[10px] font-black shrink-0">강퇴</button>` : ''}
                 </div>
               `).join('')}
