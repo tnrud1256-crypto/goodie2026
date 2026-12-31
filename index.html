@@ -139,7 +139,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v16';
+    const APP_VERSION = 'v17';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -698,7 +698,7 @@
       holders: {
         social: true,
         make: (self, other, n) => {
-          const t = Math.random() < 0.6 ? self : other, k = Math.max(1, Math.round(n * pick([0.4, 0.55, 0.7])));
+          const t = Math.random() < 0.6 ? self : other, k = Math.max(1, Math.round(n * pick([0.25, 0.35, 0.45])));
           return { m: { target: t.id, k }, tokens: [M(`${t.name}의`), M('주식을'), M('가진 사람이'), M(`${k}명`), T('이상이면')] };
         },
         test: (m, id, d) => d.holders[m.target] >= m.k
@@ -745,11 +745,13 @@
     };
 
     // 이번 게임의 규칙표 하나 생성. 종류가 겹치지 않게 뽑고, 거래가 영향을 주는 규칙이 항상 3개 이상
-    function generateRules(playerCount) {
+    function draftRules(playerCount, selfRunning = null) {
       const shuffle = a => a.map(v => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
       const kinds = Object.keys(RULE_KINDS);
-      const social = shuffle(kinds.filter(k => RULE_KINDS[k].social)), market = shuffle(kinds.filter(k => !RULE_KINDS[k].social));
-      const nSocial = pick([3, 3, 4]);
+      // selfRunning: 거래와 무관하게 혼자 반복되는 규칙(정해진 모양·라운드 배수). 넣는 판에는 딱 하나만 넣음
+      const social = shuffle(kinds.filter(k => RULE_KINDS[k].social));
+      const market = selfRunning ? [selfRunning] : shuffle(['otherMove', 'marketCount', 'priceRank']);
+      const nSocial = selfRunning ? 5 : pick([3, 4, 4, 5]);
       const chosen = shuffle([...social.slice(0, nSocial), ...market.slice(0, STOCKS.length - nSocial)]);
       return STOCKS.map((s, i) => {
         const other = pick(STOCKS.filter(x => x.id !== s.id));
@@ -766,10 +768,100 @@
       });
     }
 
+    // 규칙 하나가 이번 라운드에 만드는 새 가격 (실제 정산과 아래 모의 게임이 함께 사용)
+    function applyRule(rule, d) {
+      const id = rule.stockId, m = rule.meta, kind = RULE_KINDS[m.kind], p = d.price[id];
+      let raw = 0, hit = null;   // 조건 없이 계산하는 규칙은 hit = null
+      if (kind && kind.move) {
+        raw = kind.move(m, id, d);
+      } else if (kind) {
+        hit = kind.test(m, id, d);
+        const eff = hit ? m.yes : m.no;
+        raw = eff.type === 'FLAT' ? eff.val : Math.round((p * eff.val) / 100);
+      }
+      const move = Math.max(-MAX_MOVE, Math.min(MAX_MOVE, raw));
+      return { hit, price: Math.max(MIN_PRICE, Math.min(MAX_PRICE, p + move)) };
+    }
+
+    // ===== 일률적인 그래프 거르기 =====
+    const MAX_REGULAR = 1;          // 한 판에 허용하는 일률적인 그래프 수
+    const REGULAR_LEVEL = 0.8;      // 같은 모양이 이 비율 이상 되풀이되면 일률적이라고 봄
+
+    // 오르내림이 얼마나 규칙적인지 (1 = 완전히 똑같이 반복하거나 한 방향으로만 움직임)
+    function regularity(hist) {
+      const dir = hist.slice(1).map((v, i) => Math.sign(v - hist[i]));
+      let best = 0;
+      for (let k = 1; k <= 6; k++) {
+        let same = 0;
+        for (let i = k; i < dir.length; i++) if (dir[i] === dir[i - k]) same++;
+        best = Math.max(best, same / (dir.length - k));
+      }
+      return best;
+    }
+
+    // 가상의 플레이어들이 사고파는 20라운드를 빠르게 돌려 주가 그래프를 만듦
+    function simulateHistory(rules, playerCount, traders = playerCount) {
+      const ids = STOCKS.map(s => s.id), hist = {}, price = {};
+      const zero = () => Object.fromEntries(ids.map(id => [id, 0]));
+      ids.forEach(id => { hist[id] = [10000]; price[id] = 10000; });
+      const players = Array.from({ length: playerCount }, (_, i) => ({
+        cash: 100000, own: zero(), active: i < traders ? 0.4 + Math.random() * 0.6 : 0
+      }));
+      for (let round = 1; round <= 20; round++) {
+        const d = { round, price: { ...price }, buy: zero(), sell: zero(), net: zero(), hold: zero(), holders: zero(), lastMove: zero() };
+        ids.forEach(id => { const h = hist[id]; d.lastMove[id] = h.length > 1 ? h[h.length - 1] - h[h.length - 2] : 0; });
+        players.forEach(p => {
+          if (Math.random() < p.active) {
+            ids.forEach(id => {
+              if (p.own[id] && Math.random() < 0.5) {
+                const n = Math.random() < 0.6 ? p.own[id] : Math.ceil(p.own[id] / 2);
+                p.own[id] -= n; p.cash += n * price[id]; d.sell[id] += n;
+              }
+            });
+            for (let k = 0; k < 2; k++) {
+              const id = pick(ids), n = Math.floor((p.cash * (0.3 + Math.random() * 0.7)) / price[id]);
+              p.own[id] += n; p.cash -= n * price[id]; d.buy[id] += n;
+            }
+          }
+          ids.forEach(id => { d.hold[id] += p.own[id]; if (p.own[id]) d.holders[id]++; });
+        });
+        ids.forEach(id => { d.net[id] = d.buy[id] - d.sell[id]; });
+        rules.forEach(rule => { price[rule.stockId] = applyRule(rule, d).price; });
+        ids.forEach(id => hist[id].push(price[id]));
+      }
+      return hist;
+    }
+
+    // 모의 게임 중 일률적인 그래프가 허용 개수를 넘은 비율.
+    // 절반은 전원이 거래하는 판, 절반은 일부만 거래하는 판으로 확인 (거래가 적으면 그래프가 더 단조로워짐)
+    function regularRate(rules, playerCount, games) {
+      let over = 0;
+      for (let g = 0; g < games; g++) {
+        const hist = simulateHistory(rules, playerCount, g % 2 ? playerCount : Math.ceil(playerCount / 2));
+        if (STOCKS.filter(s => regularity(hist[s.id]) >= REGULAR_LEVEL).length > MAX_REGULAR) over++;
+      }
+      return over / games;
+    }
+
+    // 후보 규칙표를 많이 뽑아 일률적인 그래프가 2개 이상 나올 가능성이 가장 낮은 것을 고름
+    function generateRules(playerCount) {
+      const selfRunning = Math.random() < 0.15 ? pick(['pattern', 'roundNumber']) : null;
+      let best = null, bestRate = Infinity;
+      for (let tries = 0; tries < 250; tries++) {
+        const rules = draftRules(playerCount, selfRunning);
+        if (regularRate(rules, playerCount, 6) > 0) continue;   // 가망 없는 후보는 빨리 버림
+        const rate = regularRate(rules, playerCount, 30);
+        if (rate < bestRate) { best = rules; bestRate = rate; }
+        if (rate <= 0.035) break;
+      }
+      return best || draftRules(playerCount, selfRunning);
+    }
+
     // 보유량·인원수 기준은 참가 인원에 맞춰 정함
     function makeRumors() {
       state.rumorPlayers = activePlayers().length || 7;
-      state.rumors = [generateRules(state.rumorPlayers)];
+      // 플레이어 휴대폰은 관리자가 만든 규칙표를 받아 쓰므로 임시값이면 충분
+      state.rumors = [isPlayer() ? draftRules(state.rumorPlayers) : generateRules(state.rumorPlayers)];
     }
 
     function startNewGame(mode, silent = false, resetNames = false) {
@@ -1131,19 +1223,9 @@
 
       const hits = {};
       roundRules.forEach(rule => {
-        const id = rule.stockId, m = rule.meta, kind = RULE_KINDS[m.kind];
-        const p = oldPrices[id];
-        let raw = 0;
-        hits[id] = null;   // 조건 없이 계산하는 규칙은 null
-        if (kind && kind.move) {
-          raw = kind.move(m, id, d);
-        } else if (kind) {
-          hits[id] = kind.test(m, id, d);
-          const eff = hits[id] ? m.yes : m.no;
-          raw = eff.type === 'FLAT' ? eff.val : Math.round((p * eff.val) / 100);
-        }
-        const move = Math.max(-MAX_MOVE, Math.min(MAX_MOVE, raw));
-        state.prices[id] = Math.max(MIN_PRICE, Math.min(MAX_PRICE, p + move));
+        const id = rule.stockId, result = applyRule(rule, d);
+        hits[id] = result.hit;
+        state.prices[id] = result.price;
         state.history[id].push(state.prices[id]);
       });
 
