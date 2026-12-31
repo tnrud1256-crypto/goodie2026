@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>굳이 거래소 </title>
+  <title>굳이 거래소</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
   <script>
@@ -140,7 +140,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v20';
+    const APP_VERSION = 'v21';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -1400,6 +1400,32 @@
       return list.sort((a, b) => a.rank - b.rank);
     }
 
+    // 라운드 시작 전 대기 화면에 보여주는 게임 설명
+    function renderHowTo() {
+      const main = state.mode !== 'PRACTICE';
+      const w = v => v.toLocaleString();
+      const items = [
+        ['🎯', '목표', `현금 <b>100,000원</b>으로 시작해 ${state.maxRounds}라운드가 끝났을 때 <b>총자산(현금 + 주식)</b>이 가장 많은 사람이 이깁니다.`],
+        ['⏱️', '진행', `한 라운드는 <b>${state.timerDuration}초</b>입니다. 시간 안에 주식을 사고팔면 되고, 시간이 끝나면 자동으로 마감되어 <b>주가가 바뀝니다.</b>`],
+        ['🔮', '주가는 규칙대로', `기업마다 <b>숨겨진 규칙이 하나씩</b> 있고, 마지막 라운드까지 바뀌지 않습니다. 조건이 맞으면 앞의 값, 안 맞으면 '그렇지 않으면' 뒤의 값만큼 움직입니다. <b>운으로 움직이는 주식은 없습니다.</b>`],
+        ['🪙', '굳이코인', `규칙표의 보라색 빈칸을 누르면 코인 1개로 열립니다. <b>나에게만 보이고</b> 게임이 끝날 때까지 유지됩니다.${main ? ' 5라운드마다 빈칸 2개가 <b>모두에게</b> 공개됩니다.' : ''}`],
+        ['👥', '다른 사람도 주가를 움직입니다', `<b>매수량·매도량</b>은 이번 라운드에 모두가 사고판 주식의 합계이고, <b>보유 총량</b>은 모두가 들고 있는 주식의 합계입니다.`],
+        ['📏', '주가 한도', `한 라운드에 최대 ±${w(MAX_MOVE)}원, ${w(MIN_PRICE)}~${w(MAX_PRICE)}원 사이에서 움직입니다. '1주당' 규칙은 ${PER_SHARE_MAX}주까지만 계산합니다.`]
+      ];
+      return `
+        <div id="how-to" class="p-3.5 rounded-2xl bg-card border border-gold/40 space-y-3">
+          <div class="text-base font-black text-gold">📖 게임 규칙</div>
+          ${items.map(([icon, title, text]) => `
+            <div class="flex gap-2.5">
+              <div class="text-xl leading-tight">${icon}</div>
+              <div>
+                <div class="text-sm font-black text-white">${title}</div>
+                <div class="text-[13px] text-zinc-300 leading-relaxed" style="word-break:keep-all">${text}</div>
+              </div>
+            </div>`).join('')}
+        </div>`;
+    }
+
     function renderRoundRanking() {
       const done = (state.holdLog || []).length;
       if (!done) return '';
@@ -1794,12 +1820,18 @@
 
         ${!state.timerEndAt && !state.finished ? `
         <!-- 타이머가 멈춰 있는 동안에는 규칙표·매매 화면을 숨김 -->
-        <div class="${(state.holdLog || []).length ? 'py-5' : 'py-14'} px-4 text-center rounded-2xl border space-y-2 ${state.timerPaused ? 'bg-rose-500/10 border-rose-500' : 'bg-card border-gold/40'}">
-          <div class="text-4xl">${state.timerPaused ? '⏸️' : '⏳'}</div>
-          <div class="text-lg font-black text-white">${state.timerPaused ? '일시정지' : `${state.round}R 시작 대기 중`}</div>
-          <div class="text-xs text-zinc-400">${state.timerPaused ? `남은 시간 ${formatTime(getRemainingSec())} · 관리자가 다시 시작하면 이어집니다.` : '관리자가 타이머를 시작하면 규칙표와 매매 화면이 열립니다.'}</div>
-        </div>
+        ${state.timerPaused ? `
+        <div class="py-8 px-4 text-center rounded-2xl border space-y-2 bg-rose-500/10 border-rose-500">
+          <div class="text-4xl">⏸️</div>
+          <div class="text-lg font-black text-white">일시정지</div>
+          <div class="text-xs text-zinc-400">남은 시간 ${formatTime(getRemainingSec())} · 관리자가 다시 시작하면 이어집니다.</div>
+        </div>` : `
+        <div class="px-3.5 py-2.5 rounded-2xl border border-zinc-700 bg-zinc-900 text-center">
+          <span class="text-sm font-black text-white">${state.round}R 시작 대기 중</span>
+          <span class="text-xs text-zinc-400"> · 타이머가 시작되면 매매 화면이 열립니다.</span>
+        </div>`}
         ${renderRoundRanking()}
+        ${state.timerPaused ? '' : renderHowTo()}
         ` : showAnswers() ? renderWinnerReport() + renderAnswers() : `
         <!-- 보라색 기업별 주가 변동 규칙표 -->
         <div class="p-3 rounded-2xl bg-purple-950/30 border border-purple-500/40 space-y-2">
