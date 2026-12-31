@@ -140,7 +140,7 @@
     };
 
     // 파일을 수정해 다시 배포할 때 이 숫자를 올리면, 열려 있던 화면들이 자동으로 새 버전으로 바뀜
-    const APP_VERSION = 'v19';
+    const APP_VERSION = 'v20';
     // 예전 버전 화면이 어딘가 열려 있어도 서로 덮어쓰지 않도록 DB 방 이름을 분리 (GOODIE1 → GOODIE1-V2)
     const ROOM_CODE = (new URLSearchParams(window.location.search).get('room') || 'GOODIE1').toUpperCase().trim() + '-V2';
 
@@ -808,13 +808,32 @@
       return best;
     }
 
+    const MAX_ZIGZAG = 6;           // 오르내림만 번갈아 반복해도 되는 최대 라운드 수
+
+    // 상승·하락이 한 번씩 번갈아 나온 가장 긴 구간
+    function zigzagRun(hist) {
+      let best = 0, run = 0, prev = 0;
+      for (let i = 1; i < hist.length; i++) {
+        const dir = Math.sign(hist[i] - hist[i - 1]);
+        run = dir === 0 ? 0 : dir === -prev ? run + 1 : 1;
+        prev = dir;
+        best = Math.max(best, run);
+      }
+      return best;
+    }
+
+    function isRegular(hist) {
+      return regularity(hist) >= REGULAR_LEVEL || zigzagRun(hist) > MAX_ZIGZAG;
+    }
+
     // 가상의 플레이어들이 사고파는 20라운드를 빠르게 돌려 주가 그래프를 만듦
     function simulateHistory(rules, playerCount, traders = playerCount) {
       const ids = STOCKS.map(s => s.id), hist = {}, price = {};
       const zero = () => Object.fromEntries(ids.map(id => [id, 0]));
       ids.forEach(id => { hist[id] = [10000]; price[id] = 10000; });
       const players = Array.from({ length: playerCount }, (_, i) => ({
-        cash: 100000, own: zero(), active: i < traders ? 0.4 + Math.random() * 0.6 : 0
+        cash: 100000, own: zero(), trend: Math.random() < 0.5,   // 절반은 오르는 주식을 사고 내리는 주식을 파는 사람
+        active: i < traders ? 0.4 + Math.random() * 0.6 : 0
       }));
       for (let round = 1; round <= 20; round++) {
         const d = { round, price: { ...price }, buy: zero(), sell: zero(), net: zero(), hold: zero(), holders: zero(), lastMove: zero() };
@@ -822,13 +841,14 @@
         players.forEach(p => {
           if (Math.random() < p.active) {
             ids.forEach(id => {
-              if (p.own[id] && Math.random() < 0.5) {
+              if (p.own[id] && Math.random() < (p.trend ? (d.lastMove[id] < 0 ? 0.85 : 0.15) : 0.5)) {
                 const n = Math.random() < 0.6 ? p.own[id] : Math.ceil(p.own[id] / 2);
                 p.own[id] -= n; p.cash += n * price[id]; d.sell[id] += n;
               }
             });
             for (let k = 0; k < 2; k++) {
-              const id = pick(ids), n = Math.floor((p.cash * (0.3 + Math.random() * 0.7)) / price[id]);
+              const rising = p.trend ? ids.filter(x => d.lastMove[x] > 0) : [];
+              const id = pick(rising.length ? rising : ids), n = Math.floor((p.cash * (0.3 + Math.random() * 0.7)) / price[id]);
               p.own[id] += n; p.cash -= n * price[id]; d.buy[id] += n;
             }
           }
@@ -847,7 +867,7 @@
       let over = 0;
       for (let g = 0; g < games; g++) {
         const hist = simulateHistory(rules, playerCount, g % 2 ? playerCount : Math.ceil(playerCount / 2));
-        if (STOCKS.filter(s => regularity(hist[s.id]) >= REGULAR_LEVEL).length > MAX_REGULAR) over++;
+        if (STOCKS.filter(s => isRegular(hist[s.id])).length > MAX_REGULAR) over++;
       }
       return over / games;
     }
@@ -855,14 +875,16 @@
     // 후보 규칙표를 많이 뽑아 일률적인 그래프가 2개 이상 나올 가능성이 가장 낮은 것을 고름
     function generateRules(playerCount) {
       const selfRunning = Math.random() < 0.15 ? pick(['pattern', 'roundNumber']) : null;
-      let best = null, bestRate = Infinity;
-      for (let tries = 0; tries < 250; tries++) {
+      // 후보를 가볍게 훑어 좋은 순서로 세운 뒤, 상위 후보만 꼼꼼히 비교
+      const drafts = Array.from({ length: 150 }, () => {
         const rules = draftRules(playerCount, selfRunning);
-        if (regularRate(rules, playerCount, 6) > 0) continue;   // 가망 없는 후보는 빨리 버림
-        const rate = regularRate(rules, playerCount, 30);
+        return { rules, rate: regularRate(rules, playerCount, 8) };
+      }).sort((a, b) => a.rate - b.rate).slice(0, 20);
+      let best = null, bestRate = Infinity;
+      drafts.forEach(({ rules }) => {
+        const rate = regularRate(rules, playerCount, 40);
         if (rate < bestRate) { best = rules; bestRate = rate; }
-        if (rate <= 0.035) break;
-      }
+      });
       return best || draftRules(playerCount, selfRunning);
     }
 
